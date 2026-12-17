@@ -30,7 +30,7 @@ const store = () => new GitHubStore({ ...settings, pattern: /^(miles|awards|netw
 const travelRepo = () => settings.travelRepo || 'travel-data';
 let travel = loadLS(LS.travel, null); // { sha, items, trips, error }
 let airports = null;
-let redeemPrefs = Object.assign({ cabins: ['Y', 'J'], trip: 'oneway', sort: 'closest' }, loadLS(LS.redeem, {}));
+let redeemPrefs = Object.assign({ cabins: ['Y', 'J'], trip: 'oneway', sort: 'closest', limit: 15 }, loadLS(LS.redeem, {}));
 const awards = () => { try { return remote?.files['awards.json'] ? JSON.parse(remote.files['awards.json']) : null; } catch { return null; } };
 
 // Saved places come read-only from the travel app's data repo, with the same token.
@@ -412,9 +412,11 @@ function renderRedeem(main) {
   else if (!travel || (!travel.items.length && !travel.error)) body = '<p class="muted">Loading your saved places…</p>';
   else {
     const net = networks(ap);
-    const key = JSON.stringify([remote?.sha, state.programs, state.revpoints, loc.iata, travel.sha, redeemPrefs, !!net]);
-    if (recCache.key !== key) recCache = { key, recs: awardsCore.recommend({ awards: aw, milesState: state, ap, items: travel.items, trips: travel.trips, origin: loc, limit: 15, cabins: redeemPrefs.cabins, expiring: core.expiringDays(state), sort: redeemPrefs.sort, trip: redeemPrefs.trip, net }) };
-    const recs = recCache.recs;
+    const key = JSON.stringify([remote?.sha, state.programs, state.revpoints, loc.iata, travel.sha, { ...redeemPrefs, limit: 0 }, !!net]);
+    if (recCache.key !== key) recCache = { key, recs: awardsCore.recommend({ awards: aw, milesState: state, ap, items: travel.items, trips: travel.trips, origin: loc, limit: 9999, cabins: redeemPrefs.cabins, expiring: core.expiringDays(state), sort: redeemPrefs.sort, trip: redeemPrefs.trip, net }) };
+    const all = recCache.recs;
+    const lim = redeemPrefs.limit || 15;
+    const recs = all.slice(0, lim);
     body = recs.length ? `<div class="miles-grid">${recs.map((r) => {
       const show = r.picks.filter((q) => !ret || q.enoughReturn);
       const near = !show.length ? (ret ? r.quotes.slice().sort((a, b) => (a.returnNeed - a.have) - (b.returnNeed - b.have))[0] : r.nearest) : null;
@@ -426,7 +428,7 @@ function renderRedeem(main) {
         ${show.length ? `<ul class="opts">${show.map((q) => optionLine(q, ret)).join('')}</ul>` : `<p class="small">Not enough yet.${near ? ` Closest: ${esc(awardsCore.CABIN_NAME[near.cabin])} with ${esc(near.split ? near.parts.map((x) => core.PROGRAMS[x.program].name).join(' + ') : core.PROGRAMS[near.program].name)}, ${near.split ? `${fmt(ret ? near.returnCost : near.cost)} points` : fmtPts(near.program, ret ? near.returnCost : near.cost)}${near.buffer ? ` + ${fmt(ret ? near.returnBuffer : near.buffer)} buffer` : ''} (short ${fmt((ret ? near.returnNeed : near.need) - near.have)}).` : ''}</p>`}
         <details><summary class="small">All prices</summary><ul class="opts all">${r.quotes.map((q) => optionLine(q, ret)).join('')}</ul></details>
       </article>`;
-    }).join('')}</div>` : '<section class="card"><p class="muted">No saved places with coordinates away from here yet.</p></section>';
+    }).join('')}</div>${all.length > recs.length ? `<div class="row center"><button data-action="more">Show more (${fmt(recs.length)} of ${fmt(all.length)})</button></div>` : ''}` : '<section class="card"><p class="muted">No saved places with coordinates away from here yet.</p></section>';
   }
   let check = '';
   if (aw && loc && checkDest) {
@@ -448,6 +450,7 @@ function renderRedeem(main) {
       <div class="seg">${awardsCore.CABINS.map((c) => `<button data-action="cabin" data-cabin="${c}" class="${redeemPrefs.cabins.includes(c) ? 'active' : ''}">${esc(awardsCore.CABIN_NAME[c])}</button>`).join('')}</div>
       <div class="seg"><button data-action="trip" data-trip="oneway" class="${ret ? '' : 'active'}">One way</button><button data-action="trip" data-trip="return" class="${ret ? 'active' : ''}">Return</button></div>
       <div class="seg" title="How the ideas are ordered"><button data-action="sort" data-sort="closest" class="${redeemPrefs.sort === 'places' ? '' : 'active'}">Closest to redeem</button><button data-action="sort" data-sort="places" class="${redeemPrefs.sort === 'places' ? 'active' : ''}">Most saved places</button></div>
+      <div class="seg" title="How many places to show">${[15, 30, 60, 9999].map((n) => `<button data-action="limit" data-n="${n}" class="${(redeemPrefs.limit || 15) === n ? 'active' : ''}">${n === 9999 ? 'All' : n}</button>`).join('')}</div>
     </div>
     ${travel?.error ? `<section class="card banner"><p>${esc(travel.error)}</p></section>` : ''}
     ${loc ? `<form class="row wrap" id="check-form"><input name="q" list="ap-list2" placeholder="Check any destination…" autocomplete="off" style="flex:1;min-width:200px"><datalist id="ap-list2"></datalist><button type="submit">Check</button>${checkDest ? '<button type="button" data-action="clear-check">Clear</button>' : ''}</form>` : ''}
@@ -713,6 +716,8 @@ document.addEventListener('click', (e) => {
     if (!redeemPrefs.cabins.length) redeemPrefs.cabins = [c];
     saveLS(LS.redeem, redeemPrefs); render();
   }
+  if (b.dataset.action === 'limit') { redeemPrefs.limit = Number(b.dataset.n); saveLS(LS.redeem, redeemPrefs); render(); }
+  if (b.dataset.action === 'more') { redeemPrefs.limit = (redeemPrefs.limit || 15) + 15; saveLS(LS.redeem, redeemPrefs); render(); }
   if (b.dataset.action === 'sort') { redeemPrefs.sort = b.dataset.sort; saveLS(LS.redeem, redeemPrefs); render(); }
   if (b.dataset.action === 'trip') { redeemPrefs.trip = b.dataset.trip; saveLS(LS.redeem, redeemPrefs); render(); }
   if (b.dataset.action === 'activity') {
