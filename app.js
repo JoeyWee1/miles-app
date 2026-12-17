@@ -234,7 +234,7 @@ function programCard(id, on) {
     ? (st.keep.met ? `<p class="small lv-ok">${esc(tier)} secured for next year.</p>` : `<p class="small">To keep ${esc(tier)}: ${esc(core.needText(id, st.keep))}.</p>`) : '';
   const nextLine = st.next ? `<p class="small">To reach ${esc(st.next.tier)}: ${esc(core.needText(id, st.next))}.</p>` : '';
   return `<article class="card program">
-    <div class="row between"><div><div class="pname">${esc(p.name)}</div><div class="muted small">${esc(p.airline)}${p.alliance ? ` · ${esc(p.alliance)}` : ''}${r.member ? ` · #${esc(r.member)}` : ''}</div></div>
+    <div class="row between"><div><div class="pname">${esc(p.name)}</div><div class="muted small">${esc(p.airline)}${allianceLogo(p.alliance)}${r.member ? ` · #${esc(r.member)}` : ''}</div></div>
       <span class="tierbadge tier-${esc(tier.toLowerCase().replace(/[^a-z]+/g, '-'))}">${esc(tier)}</span></div>
     <div class="hero">${fmt(r.balance)} <span class="unit">${esc(p.unit)}</span></div>
     ${core.convertible(state, id).map((c) => `<div class="small muted">+ ${fmt(c.points)} from ${esc(core.PROGRAMS[c.from].name)} (${fmt(state.programs[c.from].balance)} points, ${1 / c.rate}:1)</div>`).join('')}
@@ -282,6 +282,18 @@ function spendLine(id, r) {
   return `<div class="small muted">Total spending power: <b>${fmt(s.points)}</b> ${esc(core.PROGRAMS[id].unit)} (with ${esc(bits.join(' + '))})</div>`;
 }
 
+// Alliance logos, loaded from Wikipedia's copies (the name shows instead if they can't load, e.g. offline).
+const ALLIANCE_LOGOS = {
+  oneworld: 'https://en.wikipedia.org/wiki/Special:FilePath/Oneworld_Logo.svg?width=80',
+  skyteam: 'https://en.wikipedia.org/wiki/Special:FilePath/SkyTeam_logo.svg?width=160',
+  'star alliance': 'https://en.wikipedia.org/wiki/Special:FilePath/Star_Alliance_Logo.svg?width=80',
+};
+function allianceLogo(name) {
+  if (!name) return '';
+  const url = ALLIANCE_LOGOS[name.toLowerCase()];
+  return url ? ` · <img class="alliance" src="${esc(url)}" alt="${esc(name)}" title="${esc(name)}" loading="lazy">` : ` · ${esc(name)}`;
+}
+
 // Co-brand card switch (Enrich: AmBank Enrich Visa cuts the Elite Points needed by 30%).
 function cardToggle(id, r) {
   const c = core.PROGRAMS[id].card;
@@ -298,7 +310,7 @@ function renderRules(main) {
       const tiers = core.tiersFor(id, r);
       const period = core.periodFor(id, r);
       return `<article class="card program">
-        <div class="pname">${esc(p.name)}</div><div class="muted small">${esc(p.airline)}${p.alliance ? ` · ${esc(p.alliance)}` : ''}</div>
+        <div class="pname">${esc(p.name)}</div><div class="muted small">${esc(p.airline)}${allianceLogo(p.alliance)}</div>
         <p class="small"><b>${esc(p.unit)}:</b> ${esc(p.expiryNote)}</p>
         <p class="small"><b>Status:</b> ${esc(p.periodNote || ({ calendar: 'Calendar year.', fiscal: `Year from 1 ${MONTHS[(p.period.startMonth || 1) - 1]}.`, anniversary: '12 months from your own start month.' }[p.period.kind] || ''))} This period: ${niceDate(period.start)} – ${niceDate(period.end)}.</p>
         <table class="small"><tr><th>Tier</th><th class="num">${esc(p.statusUnit)}</th><th>Also</th></tr>
