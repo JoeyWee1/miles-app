@@ -266,3 +266,7 @@ label.check input { width: auto; min-height: 0; }
 .buf { color: #b06e00; font-weight: 600; }
 @media (prefers-color-scheme: dark) { .buf { color: #f0b44c; } }
 a.dyn { color: #b06e00; white-space: nowrap; }
+.fill-full { color: #1a7f37; font-weight: 600; }
+.fill-part { color: #b06e00; font-weight: 600; }
+.fill-none { color: #c62828; font-weight: 600; }
+@media (prefers-color-scheme: dark) { .fill-full { color: #4cc26b; } .fill-part { color: #f0b44c; } .fill-none { color: #ff6b6b; } }

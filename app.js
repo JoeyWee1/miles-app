@@ -304,11 +304,21 @@ function optionLine(q, ret) {
   const via = special ? ` <span class="muted small">${esc(q.note)}</span>` : q.via ? ` <span class="muted small">via ${esc(q.via)}</span>` : '';
   const revNeed = Math.max(0, Math.min(q.revAvail || 0, need - (q.bucketOwn || 0)));
   const rev = ok && revNeed ? ` <span class="small">uses ${fmt(Math.ceil(revNeed / (state.revpoints?.rate || 1)))} RevPoints</span>` : '';
-  const price = buf ? `${fmt(q.have)} / ${fmt(cost)} <span class="buf">+ ${fmt(buf)}</span> ${esc(unitOf(q.program))}` : fmtPts(q.program, cost);
+  const price = buf ? splitText(q.have, cost, buf, q.program) : fmtPts(q.program, cost);
   return `<li class="${ok ? '' : 'short'}"><b>${esc(awardsCore.CABIN_NAME[q.cabin])}</b>: ${price}${dynLink(q)} <span class="muted small">${esc(q.bucket === 'pool' ? '' : q.bookWith ? `${p.name} → ${q.bookWith}` : p.name)}${q.confidence === 'estimate' ? ', estimate' : ''}</span>${via}${pooled}${rev}${expiring}${ok ? '' : ` <span class="small lv-red">short ${fmt(need - q.have)}</span>`}</li>`;
 }
 
 const unitOf = (id) => (core.PROGRAMS[id].unit === 'points' ? `${core.PROGRAMS[id].name} points` : core.PROGRAMS[id].unit);
+// Balance split across the price and the buffer, each coloured by how full it is:
+// "75 / 75 base · 25 / 50 buffer" (green = covered, amber = part, red = none).
+const fillClass = (got, of) => (got >= of ? 'fill-full' : got > 0 ? 'fill-part' : 'fill-none');
+function splitText(have, base, buffer, program) {
+  const inBase = Math.min(have, base);
+  const inBuf = Math.min(Math.max(0, have - base), buffer || 0);
+  const b = `<span class="${fillClass(inBase, base)}">${fmt(inBase)} / ${fmt(base)}${buffer ? ' base' : ''}</span>`;
+  const f = buffer ? ` · <span class="${fillClass(inBuf, buffer)}">${fmt(inBuf)} / ${fmt(buffer)} buffer</span>` : '';
+  return `${b}${f} ${esc(unitOf(program))}`;
+}
 // "Variable pricing" link to the airline's own award booking page.
 const dynLink = (q) => (q.dynamic ? ` <a class="small dyn" href="${esc(q.dynamic.url || '#')}" target="_blank" rel="noopener" title="${esc(q.dynamic.note || 'Price changes by date; the buffer allows for that')}">${esc(q.dynamic.label || 'variable pricing')} ↗</a>` : '');
 
@@ -321,7 +331,7 @@ function redeemBar(r, ret) {
   const pct = Math.min(100, Math.round(g.pct * 100));
   const ok = g.pct >= 1;
   const revTxt = g.revUsed ? ` incl. ${fmt(Math.ceil(g.revUsed / rate))} RevPoints` : '';
-  const frac = g.buffer ? `${fmt(q.have)} / ${fmt(g.cost)} <span class="buf">+ ${fmt(g.buffer)}</span> ${esc(unitOf(q.program))}` : `${fmt(q.have)} / ${fmt(g.cost)} ${esc(unitOf(q.program))}`;
+  const frac = splitText(q.have, g.cost, g.buffer, q.program);
   const where = q.bucket === 'pool' ? 'Avios pool' : core.PROGRAMS[q.program].name;
   const label = `${ok ? 'Covered: ' : `${pct}%: `}${esc(awardsCore.CABIN_NAME[q.cabin])} with ${esc(where)}, ${frac}${revTxt}${dynLink(q)}`;
   const w = (x) => `${Math.max(0, Math.round(x * 1000) / 10)}%`;
