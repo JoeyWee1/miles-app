@@ -21,7 +21,8 @@ and **Cathay** (Asia Miles).
   places saved in your travel app, grouped by nearest airport, with what each program charges and
   whether your balance covers it (one way or return, by cabin). Aer Lingus, Finnair and Iberia Avios
   are one pool and show only the cheapest itinerary across the three (including Vueling and Loganair
-  rewards); BA and Qatar Avios are separate buckets. Miles that expire soon are suggested first. Check any other destination too. Ideas are ranked
+  rewards); BA and Qatar Avios are separate buckets. Revolut RevPoints are kept as their own balance
+  and shown as "+ N RevPoints converted" on the programs they can move to. Miles that expire soon are suggested first. Check any other destination too. Ideas are ranked
   by how easily your balances cover them (or toggle to most saved places first). Award tables live
   in miles-data/awards.json and refresh automatically each month.
 - **Rules**: every threshold and expiry rule with its source link and the date it was checked.

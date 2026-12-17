@@ -227,7 +227,12 @@ const addDays = (s, n) => iso(new Date(parseDate(s).getTime() + n * 86400000));
 
 // ---------- data ----------
 
-export function emptyState() { return { version: VERSION, location: null, programs: {} }; }
+export function emptyState() { return { version: VERSION, location: null, revpoints: null, programs: {} }; }
+
+// Revolut RevPoints: kept as their own balance, shown as "+ N RevPoints converted" on the programs
+// they can move to. Revolut lists BA, Iberia, Aer Lingus, Vueling, Qatar and Finnair among its
+// airline partners; rate is Avios per RevPoint (1 unless the user sets another).
+export const REVPOINTS_TARGETS = ['bac', 'qrpc', 'aerclub', 'finnair', 'iberia'];
 
 export function emptyRecord() {
   return { member: '', balance: null, balanceAsOf: '', lastActivity: '', tier: '', tierExpires: '', points: null, flights: null, pointsAsOf: '', periodStartMonth: null, batches: [], note: '', history: [], overrides: null };
@@ -238,6 +243,7 @@ export function stateFromFiles(files) {
   if (files && files['miles.json']) {
     const j = JSON.parse(files['miles.json']);
     if (j.location && j.location.iata) s.location = j.location;
+    if (j.revpoints) s.revpoints = j.revpoints;
     for (const [id, r] of Object.entries(j.programs || {})) s.programs[id] = Object.assign(emptyRecord(), r);
   }
   return s;
@@ -256,6 +262,7 @@ export function filesFromState(s) {
   }
   const out = { version: VERSION };
   if (s.location) out.location = s.location;
+  if (s.revpoints) out.revpoints = s.revpoints;
   out.programs = programs;
   return { 'miles.json': `${JSON.stringify(out, null, 2)}\n` };
 }
@@ -273,6 +280,7 @@ export const cloneState = (s) => JSON.parse(JSON.stringify(s));
 //   Fields: member, balance, balanceAsOf, lastActivity, tier, tierExpires, points, flights,
 //   pointsAsOf, periodStartMonth, batches, note, overrides. Setting balance also logs it in history.
 // { op: 'remove', program }
+// { op: 'setRevpoints', balance, rate }   Revolut RevPoints balance ('' clears)
 // { op: 'setLocation', iata, label }   where the user is now (for redemption ideas); iata '' clears it
 
 const FIELDS = ['member', 'balance', 'balanceAsOf', 'lastActivity', 'tier', 'tierExpires', 'points', 'flights', 'pointsAsOf', 'periodStartMonth', 'batches', 'note', 'overrides'];
@@ -295,6 +303,14 @@ export function tierNames(id) {
 }
 
 export function applyOp(s, o) {
+  if (o.op === 'setRevpoints') {
+    const balance = num(o.balance, 'RevPoints');
+    if (balance == null) { s.revpoints = null; return null; }
+    const rate = o.rate == null || o.rate === '' ? (s.revpoints?.rate || 1) : Number(o.rate);
+    if (!(rate > 0)) fail('rate must be a number above 0');
+    s.revpoints = { balance, asOf: o.at || today(), rate };
+    return s.revpoints;
+  }
   if (o.op === 'setLocation') {
     if (!o.iata) { s.location = null; return null; }
     if (!/^[A-Z]{3}$/.test(o.iata)) fail('location must be a 3-letter airport code');
@@ -345,6 +361,7 @@ export function applyOp(s, o) {
 }
 
 export function describeOp(o) {
+  if (o.op === 'setRevpoints') return o.balance == null || o.balance === '' ? 'Clear RevPoints' : `RevPoints: ${Number(o.balance).toLocaleString('en-GB')}`;
   if (o.op === 'setLocation') return o.iata ? `Location: ${o.label || o.iata} (${o.iata})` : 'Clear location';
   const p = PROGRAMS[o.program];
   const name = p ? p.name : o.program;
@@ -494,10 +511,17 @@ export function expiringDays(s, on = today()) {
   return out;
 }
 
+// "2,300 Avios + 1,200 RevPoints converted" style text for a balance.
+export function withRev(s, program, own, unit) {
+  const rev = s.revpoints && REVPOINTS_TARGETS.includes(program) ? Math.floor(s.revpoints.balance * (s.revpoints.rate || 1)) : 0;
+  return rev ? `${fmt(own)} ${unit} + ${fmt(rev)} RevPoints converted` : `${fmt(own)} ${unit}`;
+}
+
 export const fmt = (n) => (n == null ? '–' : Number(n).toLocaleString('en-GB'));
 
 export function totals(s) {
   const buckets = {};
   for (const [k, b] of Object.entries(AVIOS_BUCKETS)) buckets[k] = b.programs.reduce((t, id) => t + (s.programs[id]?.balance || 0), 0);
-  return { avios: Object.values(buckets).reduce((a, b) => a + b, 0), buckets, programs: Object.keys(s.programs).length };
+  const rev = s.revpoints ? Math.floor(s.revpoints.balance * (s.revpoints.rate || 1)) : 0;
+  return { avios: Object.values(buckets).reduce((a, b) => a + b, 0), buckets, revpoints: s.revpoints?.balance || 0, revConverted: rev, programs: Object.keys(s.programs).length };
 }

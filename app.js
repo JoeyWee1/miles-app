@@ -180,7 +180,8 @@ function renderOverview(main) {
 
   main.innerHTML = `
     <div class="tiles">
-      <div class="tile"><div class="label">Avios pool (Aer Lingus + Finnair + Iberia)</div><div class="hero">${fmt(t.buckets.pool)}</div><div class="sub">BA ${fmt(t.buckets.bac)} · Qatar ${fmt(t.buckets.qrpc)} (kept separate)</div></div>
+      <div class="tile"><div class="label">Avios pool (Aer Lingus + Finnair + Iberia)</div><div class="hero">${fmt(t.buckets.pool)}</div><div class="sub">${t.revConverted ? `+ ${fmt(t.revConverted)} RevPoints converted · ` : ''}BA ${fmt(t.buckets.bac)} · Qatar ${fmt(t.buckets.qrpc)} (kept separate)</div></div>
+      <div class="tile"><div class="label">Revolut RevPoints</div><div class="hero">${state.revpoints ? fmt(state.revpoints.balance) : '–'}</div><div class="sub">${state.revpoints ? `as of ${niceDate(state.revpoints.asOf)} · 1 RevPoint = ${state.revpoints.rate} Avios · can go to BA, Qatar or the pool` : 'Not set'} <button class="link" data-action="revpoints">Update</button></div></div>
       <div class="tile"><div class="label">Next miles expiry</div><div class="hero ${nextExp ? `lv-${levelOf(nextExp.x.days)}` : ''}">${nextExp ? niceDate(nextExp.x.date) : '–'}</div><div class="sub">${nextExp ? `${esc(core.PROGRAMS[nextExp.id].name)} · ${fmt(nextExp.x.points)} ${esc(core.PROGRAMS[nextExp.id].unit)} · ${inDays(nextExp.x.days)}` : 'Nothing due'}</div></div>
       <div class="tile"><div class="label">Programs</div><div class="hero">${tracked.length}</div><div class="sub">${statuses} with elite status</div></div>
     </div>
@@ -219,6 +220,7 @@ function programCard(id, on) {
     <div class="row between"><div><div class="pname">${esc(p.name)}</div><div class="muted small">${esc(p.airline)}${p.alliance ? ` · ${esc(p.alliance)}` : ''}${r.member ? ` · #${esc(r.member)}` : ''}</div></div>
       <span class="tierbadge tier-${esc(tier.toLowerCase().replace(/[^a-z]+/g, '-'))}">${esc(tier)}</span></div>
     <div class="hero">${fmt(r.balance)} <span class="unit">${esc(p.unit)}</span></div>
+    ${state.revpoints && core.REVPOINTS_TARGETS.includes(id) ? `<div class="small muted">+ ${fmt(Math.floor(state.revpoints.balance * (state.revpoints.rate || 1)))} RevPoints converted</div>` : ''}
     <div class="sub">${r.balanceAsOf ? `as of ${niceDate(r.balanceAsOf)}` : 'Balance not set'}${tierEnd ? ` · ${esc(tier)} ${tierEnd}` : ''}</div>
     <p class="small">${exp}</p>
     <div class="status-box">
@@ -294,7 +296,9 @@ function optionLine(q, ret) {
   const expiring = exp.date && exp.days <= 180 ? ` <span class="lv-amber small">uses miles expiring ${niceDate(exp.date)}</span>` : '';
   const pooled = q.bucket === 'pool' ? ` <span class="muted small">(Avios pool, book with ${esc(q.bookWith || p.name)}${q.pooled ? '; move Avios there first' : ''})</span>` : '';
   const via = q.via ? ` <span class="muted small">via ${esc(q.via)}</span>` : '';
-  return `<li class="${ok ? '' : 'short'}"><b>${esc(awardsCore.CABIN_NAME[q.cabin])}</b>: ${fmtPts(q.program, cost)} <span class="muted small">${esc(q.bucket === 'pool' ? '' : q.bookWith ? `${p.name} → ${q.bookWith}` : p.name)}${q.confidence === 'estimate' ? ', estimate' : ''}</span>${via}${pooled}${expiring}${ok ? '' : ` <span class="small lv-red">short ${fmt(ret ? q.returnCost - q.have : q.short)}</span>`}</li>`;
+  const revNeed = Math.max(0, Math.min(q.revAvail || 0, cost - (q.bucketOwn || 0)));
+  const rev = ok && revNeed ? ` <span class="small">uses ${fmt(Math.ceil(revNeed / (state.revpoints?.rate || 1)))} RevPoints</span>` : '';
+  return `<li class="${ok ? '' : 'short'}"><b>${esc(awardsCore.CABIN_NAME[q.cabin])}</b>: ${fmtPts(q.program, cost)} <span class="muted small">${esc(q.bucket === 'pool' ? '' : q.bookWith ? `${p.name} → ${q.bookWith}` : p.name)}${q.confidence === 'estimate' ? ', estimate' : ''}</span>${via}${pooled}${rev}${expiring}${ok ? '' : ` <span class="small lv-red">short ${fmt(ret ? q.returnCost - q.have : q.short)}</span>`}</li>`;
 }
 
 function renderRedeem(main) {
@@ -385,6 +389,28 @@ function useMyLocation() {
   }, (e) => toast(e.code === 1 ? 'Location permission was denied.' : `Couldn't get your location: ${e.message}`, true), { timeout: 20000 });
 }
 
+function revpointsForm() {
+  const dlg = $('#dialog');
+  const r = state.revpoints || {};
+  dlg.className = '';
+  dlg.innerHTML = `<form class="form" method="dialog" id="rev-form">
+    <h2>Revolut RevPoints</h2>
+    <label>Balance<input name="balance" inputmode="numeric" value="${r.balance ?? ''}" placeholder="0"></label>
+    <label>Avios per RevPoint<input name="rate" inputmode="decimal" value="${r.rate ?? 1}"><span class="hint muted">Revolut lists BA, Iberia, Aer Lingus, Vueling, Qatar and Finnair as partners. Change this if your plan converts at a different rate.</span></label>
+    <p class="muted small">RevPoints stay their own balance. Redemption ideas count them toward BA, Qatar or the Aer Lingus / Finnair / Iberia pool, and say how many each option would use.</p>
+    <p class="error" id="rev-err"></p>
+    <div class="row end"><button type="button" data-action="close">Cancel</button><button class="primary" type="submit">Save</button></div>
+  </form>`;
+  dlg.showModal();
+  const form = $('#rev-form');
+  form.addEventListener('click', (e) => { if (e.target.closest('[data-action=close]')) dlg.close(); });
+  form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const f = new FormData(form);
+    try { act({ op: 'setRevpoints', balance: String(f.get('balance')).trim(), rate: String(f.get('rate')).trim() }); dlg.close(); } catch (err) { $('#rev-err').textContent = err.message; }
+  });
+}
+
 // ---------- edit ----------
 
 function editForm(id) {
@@ -461,6 +487,7 @@ document.addEventListener('click', (e) => {
   const id = b.dataset.id;
   if (b.dataset.action === 'edit') editForm(id);
   if (b.dataset.action === 'geo') useMyLocation();
+  if (b.dataset.action === 'revpoints') revpointsForm();
   if (b.dataset.action === 'clear-check') { checkDest = null; render(); }
   if (b.dataset.action === 'cabin') {
     const c = b.dataset.cabin;

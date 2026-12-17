@@ -211,11 +211,11 @@ export function quote(chart, from, to, ap) {
 // Finnair / Iberia Avios pool.
 export function spendable(milesState, program) {
   const bal = (id) => milesState.programs[id]?.balance || 0;
-  if (POOL.includes(program)) {
-    const total = POOL.reduce((t, id) => t + bal(id), 0);
-    return { points: total, own: bal(program), pooled: total > bal(program) };
-  }
-  return { points: bal(program), own: bal(program), pooled: false };
+  const rp = milesState.revpoints;
+  // RevPoints can top up BA, Qatar or the Aer Lingus / Finnair / Iberia pool (one at a time).
+  const rev = rp && ['bac', 'qrpc', ...POOL].includes(program) ? Math.floor(rp.balance * (rp.rate || 1)) : 0;
+  const own = POOL.includes(program) ? POOL.reduce((t, id) => t + bal(id), 0) : bal(program);
+  return { points: own + rev, own: bal(program), bucketOwn: own, rev, pooled: POOL.includes(program) && own > bal(program) };
 }
 
 // Every chart's price between two airports, with whether the balance covers it.
@@ -228,7 +228,7 @@ export function quotesBetween(awards, milesState, from, to, ap) {
     for (const cabin of CABINS) {
       const cost = q.prices[cabin];
       if (!cost) continue;
-      out.push({ chart: chart.id, program: chart.program, bucket: bucketOf(chart.program), bookWith: chart.bookWith || null, label: chart.label, cabin, cost, returnCost: cost * 2, distance: q.distance, via: q.via, note: q.note || null, confidence: chart.confidence, have: s.points, own: s.own, pooled: s.pooled && cost > s.own, enough: s.points >= cost, enoughReturn: s.points >= cost * 2, short: Math.max(0, cost - s.points) });
+      out.push({ chart: chart.id, program: chart.program, bucket: bucketOf(chart.program), bookWith: chart.bookWith || null, label: chart.label, cabin, cost, returnCost: cost * 2, distance: q.distance, via: q.via, note: q.note || null, confidence: chart.confidence, have: s.points, own: s.own, pooled: s.pooled && cost > s.own, rev: Math.max(0, Math.min(s.rev, cost - s.bucketOwn)), bucketOwn: s.bucketOwn, revAvail: s.rev, enough: s.points >= cost, enoughReturn: s.points >= cost * 2, short: Math.max(0, cost - s.points) });
     }
   }
   // The Avios pool shows only its cheapest itinerary per cabin across Aer Lingus, Finnair and Iberia.
