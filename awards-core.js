@@ -131,6 +131,8 @@ export function quote(chart, from, to, ap) {
   if (chart.scope && !(chart.scope.includes(broad(regionOf(from))) && chart.scope.includes(broad(regionOf(to))))) return null;
   // bigAirports: both ends must be big airports (charts for airline networks that skip small regional fields)
   if (chart.bigAirports && !(from.large && to.large)) return null;
+  // touchCountries: one end must be in one of these countries (where the airlines on this chart are based)
+  if (chart.touchCountries && !(chart.touchCountries.includes(from.country) || chart.touchCountries.includes(to.country))) return null;
   const direct = miles(from, to);
   const sensible = (via) => via <= direct * 1.5 + 300; // don't route through a hub on the other side of the world
   if (chart.type === 'distance') {
