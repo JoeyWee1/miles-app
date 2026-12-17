@@ -32,9 +32,14 @@ export const PROGRAMS = {
     period: { kind: 'calendar' },
     baseTier: 'Blue',
     rules: [
-      { from: '2026-01-01', tiers: [{ name: 'Silver', points: 30 }, { name: 'Gold', points: 60 }, { name: 'Platinum', points: 100 }] },
-      { from: '2027-01-01', tiers: [{ name: 'Silver', points: 35 }, { name: 'Gold', points: 70 }, { name: 'Platinum', points: 140 }] },
+      // `from` = start of the qualifying year. Elite Points earned in 2025 decided 2026 status;
+      // points earned from 1 Jan 2026 decide 2027 status at the higher thresholds.
+      { from: '2025-01-01', tiers: [{ name: 'Silver', points: 30 }, { name: 'Gold', points: 60 }, { name: 'Platinum', points: 100 }] },
+      { from: '2026-01-01', tiers: [{ name: 'Silver', points: 35 }, { name: 'Gold', points: 70 }, { name: 'Platinum', points: 140 }] },
     ],
+    periodNote: 'Calendar year: Elite Points earned this year decide next year\'s tier.',
+    // Principal AmBank Enrich Visa cardholders need 30% fewer Elite Points (Malaysian citizens and residents).
+    card: { name: 'AmBank Enrich Visa', factor: 0.7, note: 'Principal AmBank Enrich Visa cardholders need 30% fewer Elite Points.', source: 'https://ambank.com.my/MH' },
     checked: '2026-12-17', source: 'https://enrich.malaysiaairlines.com/enrich/news/enrich-2026/new-updates.html',
   },
   aerclub: {
@@ -235,7 +240,7 @@ export function emptyState() { return { version: VERSION, location: null, revpoi
 export const REVPOINTS_TARGETS = ['bac', 'qrpc', 'aerclub', 'finnair', 'iberia'];
 
 export function emptyRecord() {
-  return { member: '', balance: null, balanceAsOf: '', lastActivity: '', tier: '', tierExpires: '', points: null, flights: null, pointsAsOf: '', periodStartMonth: null, batches: [], note: '', history: [], overrides: null };
+  return { member: '', balance: null, balanceAsOf: '', lastActivity: '', tier: '', tierExpires: '', points: null, flights: null, pointsAsOf: '', periodStartMonth: null, batches: [], note: '', history: [], overrides: null, card: false };
 }
 
 export function stateFromFiles(files) {
@@ -290,7 +295,7 @@ export const cloneState = (s) => JSON.parse(JSON.stringify(s));
 //   `currency` (fixed when logged). deduct takes the points off the balances.
 // { op: 'removeRedemption', id }   deletes it (and puts back what it took off the balances)
 
-const FIELDS = ['member', 'balance', 'balanceAsOf', 'lastActivity', 'tier', 'tierExpires', 'points', 'flights', 'pointsAsOf', 'periodStartMonth', 'batches', 'note', 'overrides'];
+const FIELDS = ['member', 'balance', 'balanceAsOf', 'lastActivity', 'tier', 'tierExpires', 'points', 'flights', 'pointsAsOf', 'periodStartMonth', 'batches', 'note', 'overrides', 'card'];
 
 function fail(msg) { throw Object.assign(new Error(msg), { validation: true }); }
 function num(v, label, { int = true } = {}) {
@@ -361,6 +366,9 @@ export function applyOp(s, o) {
         if (b.expires) { if (!validDate(b.expires)) fail('batch expiry must be a date like 2028-03-31'); out.expires = b.expires; }
         return out;
       }).sort((a, b) => a.earned.localeCompare(b.earned));
+    } else if (k === 'card') {
+      if (!PROGRAMS[id].card) fail(`${PROGRAMS[id].name} has no co-brand card rule`);
+      r.card = v === true || v === 'true' || v === 'yes' || v === 1;
     } else if (k === 'overrides') r.overrides = v && Object.keys(v).length ? v : null;
     else r[k] = v == null ? '' : String(v).trim();
   }
@@ -513,7 +521,10 @@ export function tiersFor(id, r, on = today()) {
   let rule = p.rules[0];
   for (const x of p.rules) if (x.from <= start || x.from <= on && p.period.kind === 'rolling') rule = x;
   const ov = r && r.overrides && r.overrides.tiers;
-  return ov && ov.length ? ov : rule.tiers;
+  const tiers = ov && ov.length ? ov : rule.tiers;
+  // Co-brand card (Enrich: AmBank Enrich Visa): fewer status points needed, rounded up.
+  if (p.card && r && r.card) return tiers.map((t) => ({ ...t, points: Math.ceil(t.points * p.card.factor), card: true }));
+  return tiers;
 }
 
 export function meets(t, points, flights) {

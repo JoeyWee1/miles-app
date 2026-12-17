@@ -244,11 +244,19 @@ function programCard(id, on) {
       ${keepLine}${nextLine}
     </div>
     ${r.note ? `<p class="small muted">${esc(r.note)}</p>` : ''}
+    ${p.card ? cardToggle(id, r) : ''}
     <div class="row wrap end">
       ${p.expiry.kind === 'inactivity' ? `<button data-action="activity" data-id="${id}" title="Record that you earned or spent ${esc(p.unit)} today">Activity today</button>` : ''}
       <button class="primary" data-action="edit" data-id="${id}">Update</button>
     </div>
   </article>`;
+}
+
+// Co-brand card switch (Enrich: AmBank Enrich Visa cuts the Elite Points needed by 30%).
+function cardToggle(id, r) {
+  const c = core.PROGRAMS[id].card;
+  const on = !!(r && r.card);
+  return `<div class="row between small cardtoggle"><span>${esc(c.name)} <span class="muted">${on ? '30% fewer points needed' : `would cut ${esc(core.PROGRAMS[id].statusUnit)} needed by ${Math.round((1 - c.factor) * 100)}%`}</span></span><div class="seg"><button data-action="card" data-id="${id}" data-on="0" class="${on ? '' : 'active'}">No card</button><button data-action="card" data-id="${id}" data-on="1" class="${on ? 'active' : ''}">Have card</button></div></div>`;
 }
 
 function renderRules(main) {
@@ -266,7 +274,8 @@ function renderRules(main) {
         <table class="small"><tr><th>Tier</th><th class="num">${esc(p.statusUnit)}</th><th>Also</th></tr>
           ${tiers.map((t) => `<tr><td>${esc(t.name)}</td><td class="num">${fmt(t.points)}</td><td class="muted">${t.flights ? `${t.mode === 'or' ? 'or' : '+'} ${t.flights} ${esc(p.flightsUnit)}` : ''}${t.alt ? ` (or ${fmt(t.alt)} alone)` : ''}</td></tr>`).join('')}
         </table>
-        ${p.rules.length > 1 ? `<p class="small muted">${p.rules.slice(1).map((x) => `From ${niceDate(x.from)}: ${x.tiers.map((t) => `${t.name} ${fmt(t.points)}`).join(', ')}`).join('<br>')}</p>` : ''}
+        ${p.rules.length > 1 ? `<p class="small muted">${p.rules.map((x) => `Qualifying from ${niceDate(x.from)}: ${x.tiers.map((t) => `${t.name} ${fmt(t.points)}`).join(', ')}`).join('<br>')}</p>` : ''}
+        ${p.card ? `<p class="small">${esc(p.card.note)}${r && r.card ? ' <b>On:</b> the table above includes it.' : ''} <a href="${esc(p.card.source)}" target="_blank" rel="noopener">Card</a></p>${cardToggle(id, r)}` : ''}
         <p class="small"><a href="${esc(p.source)}" target="_blank" rel="noopener">Source</a> <span class="muted">· checked ${niceDate(p.checked)}</span></p>
       </article>`;
     }).join('')}</div>
@@ -651,6 +660,7 @@ document.addEventListener('click', (e) => {
   if (b.dataset.action === 'edit') editForm(id);
   if (b.dataset.action === 'geo') useMyLocation();
   if (b.dataset.action === 'revpoints') revpointsForm();
+  if (b.dataset.action === 'card') act({ op: 'update', program: id, set: { card: b.dataset.on === '1' } });
   if (b.dataset.action === 'log-redemption') redemptionForm();
   if (b.dataset.action === 'del-redemption' && confirm('Remove this redemption? Any points it took off your balances are put back.')) act({ op: 'removeRedemption', id });
   if (b.dataset.action === 'clear-check') { checkDest = null; render(); }
