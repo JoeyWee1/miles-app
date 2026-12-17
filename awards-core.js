@@ -178,6 +178,16 @@ export function quote(chart, from, to, ap, byId = {}) {
     return { prices: prices(chart.prices), distance: direct, via: null, note: chart.flatNote || null };
   }
   if (chart.type === 'regionDistance') {
+    // via: a partner that connects through its hub (Icelandair KEF, Condor FRA), priced on the
+    // cumulative distance flown; `zone` fixes which regional chart, `cabins` limits what's sold.
+    if (chart.via) {
+      const hub = ap.byIata.get(chart.via);
+      const dist = from.iata === hub.iata || to.iata === hub.iata ? direct : miles(from, hub) + miles(hub, to);
+      if (from.iata !== hub.iata && to.iata !== hub.iata && !sensible(dist)) return null;
+      const row = band(chart.charts[chart.zone || 'EMEA'], dist, null);
+      const p = row && prices(Object.fromEntries(Object.entries(row).filter(([k]) => k === 'max' || !chart.cabins || chart.cabins.includes(k))));
+      return p && { prices: p, distance: dist, via: from.iata === hub.iata || to.iata === hub.iata ? null : hub.iata };
+    }
     const z = [atmosZone(regionOf(from)), atmosZone(regionOf(to))];
     const zone = z.includes('APAC') ? 'APAC' : z.includes('EMEA') ? 'EMEA' : 'AMERICAS';
     const p = prices(band(chart.charts[zone], direct, null));
