@@ -28,6 +28,8 @@ let sync = { busy: false, error: null, last: 0, timer: null };
 const configured = () => settings.owner && settings.repo && settings.token;
 const store = () => new GitHubStore({ ...settings, pattern: /^(miles|awards|networks)\.json$/ });
 const travelRepo = () => settings.travelRepo || 'travel-data';
+// The travel app's own branch (its data lives on main), not this app's branch.
+const travelBranch = () => settings.travelBranch || loadLS('trv.settings', {})?.branch || 'main';
 let travel = loadLS(LS.travel, null); // { sha, items, trips, error }
 let airports = null;
 let redeemPrefs = Object.assign({ cabins: ['Y', 'J'], trip: 'oneway', sort: 'closest', limit: 15 }, loadLS(LS.redeem, {}));
@@ -37,7 +39,7 @@ const awards = () => { try { return remote?.files['awards.json'] ? JSON.parse(re
 async function loadTravel() {
   if (!configured()) return;
   try {
-    const gh = new GitHubStore({ ...settings, repo: travelRepo(), pattern: /^(items|trips|fx)\.json$/ });
+    const gh = new GitHubStore({ ...settings, repo: travelRepo(), branch: travelBranch(), pattern: /^(items|trips|fx)\.json$/ });
     const t = await gh.load();
     if (travel && travel.sha === t.sha && !travel.error && travel.fx) return;
     travel = { sha: t.sha, items: JSON.parse(t.files['items.json'] || '{"items":[]}').items || [], trips: JSON.parse(t.files['trips.json'] || '{"trips":[]}').trips || [], fx: JSON.parse(t.files['fx.json'] || 'null') };
@@ -332,6 +334,7 @@ function renderSettings(main) {
       <label>Data repo name<input name="repo" value="${esc(settings.repo)}" required autocomplete="off" autocapitalize="off"></label>
       <label>Branch<input name="branch" value="${esc(settings.branch || 'main')}" required autocapitalize="off"></label>
       <label>Travel data repo (for redemption ideas)<input name="travelRepo" value="${esc(travelRepo())}" autocomplete="off" autocapitalize="off"></label>
+      <label>Travel data branch<input name="travelBranch" value="${esc(travelBranch())}" autocomplete="off" autocapitalize="off"></label>
       <label>Access token<input name="token" type="password" value="${esc(settings.token)}" required autocomplete="off" placeholder="github_pat_…"></label>
       ${settings.borrowed ? `<p class="small">This token was copied from your travel or expenses app on this device. It works here once you add <b>${esc(settings.repo)}</b> to that token's repository access on GitHub.</p>` : ''}
       <p class="muted small">Use a fine-grained token that can access ${esc(settings.repo || DEFAULT_REPO)} with Contents: Read and write. It is stored only in this browser.</p>
@@ -340,7 +343,7 @@ function renderSettings(main) {
   $('#settings-form').addEventListener('submit', (e) => {
     e.preventDefault();
     const f = new FormData(e.target);
-    settings = { owner: f.get('owner').trim(), repo: f.get('repo').trim(), branch: f.get('branch').trim() || 'main', token: f.get('token').trim(), travelRepo: f.get('travelRepo').trim() || 'travel-data' };
+    settings = { owner: f.get('owner').trim(), repo: f.get('repo').trim(), branch: f.get('branch').trim() || 'main', token: f.get('token').trim(), travelRepo: f.get('travelRepo').trim() || 'travel-data', travelBranch: f.get('travelBranch').trim() || 'main' };
     travel = null;
     saveLS(LS.settings, settings);
     remote = null; saveLS(LS.cache, null);
