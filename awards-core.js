@@ -166,6 +166,13 @@ export function quote(chart, from, to, ap) {
     else { p = addPrices(prices(zf), prices(zt)); note = `two awards through ${hub.iata}`; }
     return p && { prices: p, distance: miles(from, hub) + miles(hub, to), via: hub.iata, note };
   }
+  if (chart.type === 'pairZones') {
+    // Prices by which groups the two ends are in (SAS: domestic, within Nordic+, Nordic+ to Europe...).
+    // groups: { name: { countries, regions } }; rules (first match wins): { a, b, sameCountry, prices }.
+    const inG = (ap1, g) => { const d = chart.groups[g]; return !!d && ((d.countries || []).includes(ap1.country) || (d.regions || []).includes(regionOf(ap1)) || (d.broad || []).includes(broad(regionOf(ap1)))); };
+    const r = chart.rules.find((x) => (!x.sameCountry || from.country === to.country) && ((inG(from, x.a) && inG(to, x.b)) || (inG(from, x.b) && inG(to, x.a))));
+    return r ? { prices: prices(r), distance: direct, via: null, note: r.name || null } : null;
+  }
   if (chart.type === 'flat') {
     if (!(chart.countries.includes(from.country) && chart.countries.includes(to.country))) return null;
     return { prices: prices(chart.prices), distance: direct, via: null, note: chart.flatNote || null };
@@ -252,7 +259,10 @@ export function spendable(milesState, program) {
 // Every chart's price between two airports, with whether the balance covers it.
 export function quotesBetween(awards, milesState, from, to, ap) {
   const out = [];
+  const byId = Object.fromEntries(awards.charts.map((c) => [c.id, c]));
   for (const chart of awards.charts) {
+    // unless: skip this chart where a more specific one prices the route (BA partners vs BA short-haul).
+    if ((chart.unless || []).some((id) => byId[id] && quote(byId[id], from, to, ap))) continue;
     const q = quote(chart, from, to, ap);
     if (!q) continue;
     const s = spendable(milesState, chart.program);
@@ -263,7 +273,7 @@ export function quotesBetween(awards, milesState, from, to, ap) {
       const dyn = chart.dynamic || null;
       const buffer = dyn ? Math.ceil((cost * (dyn.buffer || 0.25)) / 100) * 100 : 0;
       const need = cost + buffer;
-      out.push({ chart: chart.id, program: chart.program, bucket: bucketOf(chart.program), bookWith: chart.bookWith || null, label: chart.label, cabin, cost, buffer, need, returnCost: cost * 2, returnBuffer: buffer * 2, returnNeed: need * 2, dynamic: dyn ? { url: dyn.url || null, note: dyn.note || null, buffer: dyn.buffer || 0.25 } : null, distance: q.distance, via: q.via, note: q.note || null, confidence: chart.confidence, have: s.points, own: s.own, pooled: s.pooled && need > s.own, rev: Math.max(0, Math.min(s.rev, need - s.bucketOwn)), bucketOwn: s.bucketOwn, revAvail: s.rev, baseEnough: s.points >= cost, enough: s.points >= need, enoughReturn: s.points >= need * 2, short: Math.max(0, need - s.points) });
+      out.push({ chart: chart.id, program: chart.program, bucket: bucketOf(chart.program), bookWith: chart.bookWith || null, label: chart.label, cabin, cost, buffer, need, returnCost: cost * 2, returnBuffer: buffer * 2, returnNeed: need * 2, dynamic: dyn ? { url: dyn.url || null, note: dyn.note || null, buffer: dyn.buffer || 0.25, label: dyn.label || 'variable pricing' } : null, distance: q.distance, via: q.via, note: q.note || null, confidence: chart.confidence, have: s.points, own: s.own, pooled: s.pooled && need > s.own, rev: Math.max(0, Math.min(s.rev, need - s.bucketOwn)), bucketOwn: s.bucketOwn, revAvail: s.rev, baseEnough: s.points >= cost, enough: s.points >= need, enoughReturn: s.points >= need * 2, short: Math.max(0, need - s.points) });
     }
   }
   // The Avios pool shows only its cheapest itinerary per cabin across Aer Lingus, Finnair and Iberia.

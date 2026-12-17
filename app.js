@@ -310,7 +310,7 @@ function optionLine(q, ret) {
 
 const unitOf = (id) => (core.PROGRAMS[id].unit === 'points' ? `${core.PROGRAMS[id].name} points` : core.PROGRAMS[id].unit);
 // "Variable pricing" link to the airline's own award booking page.
-const dynLink = (q) => (q.dynamic ? ` <a class="small dyn" href="${esc(q.dynamic.url || '#')}" target="_blank" rel="noopener" title="${esc(q.dynamic.note || 'Price changes by date; the buffer allows for that')}">variable pricing ↗</a>` : '');
+const dynLink = (q) => (q.dynamic ? ` <a class="small dyn" href="${esc(q.dynamic.url || '#')}" target="_blank" rel="noopener" title="${esc(q.dynamic.note || 'Price changes by date; the buffer allows for that')}">${esc(q.dynamic.label || 'variable pricing')} ↗</a>` : '');
 
 // Progress toward the closest option: own points, then RevPoints in a lighter shade. With variable
 // pricing the bar runs to price + buffer, and the buffer part of the track is amber.
