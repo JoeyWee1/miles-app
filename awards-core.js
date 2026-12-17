@@ -280,6 +280,279 @@ export function quote(chart, from, to, ap, byId = {}) {
   return null;
 }
 
+// ---------- route networks: find real routings first, then price them ----------
+
+// networks.json (miles-data, built by tools/build-networks.mjs): the nonstop routes each airline
+// flies. Award charts list the airlines they can book in `carriers`. Adds the network's airports
+// that airports.json lacks to `ap`, so they can be routed through.
+export function loadNetworks(json, ap) {
+  const n = typeof json === 'string' ? JSON.parse(json) : json;
+  for (const [iata, [name, city, country, continent, lat, lng]] of Object.entries(n.airports || {})) {
+    if (!ap.byIata.has(iata)) { const a = { iata, name, city, country, continent, lat, lng, large: false }; ap.byIata.set(iata, a); ap.list.push(a); }
+  }
+  const adj = new Map();
+  const add = (x, y, c) => { let m = adj.get(x); if (!m) adj.set(x, (m = new Map())); let s = m.get(y); if (!s) m.set(y, (s = new Set())); s.add(c); };
+  for (const [c, by] of Object.entries(n.routes || {})) for (const [h, list] of Object.entries(by)) for (const o of list.split(' ')) { add(h, o, c); add(o, h, c); }
+  return { carriers: n.carriers || {}, adj, built: n.built, cache: new Map() };
+}
+export const servedBy = (net, a, b) => [...(net.adj.get(a)?.get(b) || [])];
+
+// Real routings between two airports: nonstop, one stop, two stops, using only flights some
+// airline in networks.json flies. Each routing: { pts: [airports], legs: [[carriers]], distance }.
+// Long detours are dropped, but generously, so free connections (Finnair via Helsinki) still show.
+export function findRoutings(net, ap, from, to, { maxLegs = 3, limit = 40 } = {}) {
+  const nb = (x) => net.adj.get(x.iata) || new Map();
+  const A = (i) => ap.byIata.get(i);
+  const D = miles(from, to);
+  const out = [];
+  const push = (pts) => {
+    const legs = [];
+    let dist = 0;
+    for (let i = 1; i < pts.length; i++) { legs.push([...net.adj.get(pts[i - 1].iata).get(pts[i].iata)]); dist += miles(pts[i - 1], pts[i]); }
+    out.push({ pts, legs, distance: dist });
+  };
+  const nf = nb(from);
+  if (nf.has(to.iata)) push([from, to]);
+  const deg = (x) => (net.adj.get(x)?.size || 0);
+  const one = [];
+  for (const h of nf.keys()) {
+    if (h === to.iata || !net.adj.get(h)?.has(to.iata)) continue;
+    const a = A(h);
+    if (a && miles(from, a) + miles(a, to) <= D * 1.6 + 500) one.push([from, a, to]);
+  }
+  one.sort((x, y) => miles(x[0], x[1]) + miles(x[1], x[2]) - (miles(y[0], y[1]) + miles(y[1], y[2])));
+  one.slice(0, limit).forEach(push);
+  if (maxLegs >= 3) {
+    // Two stops: only through busy airports (30+ routes in the network), shortest first.
+    const nt = nb(to);
+    const two = [];
+    for (const h1 of nf.keys()) {
+      if (h1 === to.iata || deg(h1) < 30) continue;
+      const a1 = A(h1); if (!a1) continue;
+      const d1 = miles(from, a1);
+      if (d1 > D * 1.4 + 400) continue;
+      const n1 = net.adj.get(h1);
+      for (const h2 of nt.keys()) {
+        if (h2 === from.iata || h2 === h1 || deg(h2) < 30 || !n1.has(h2)) continue;
+        const a2 = A(h2); if (!a2) continue;
+        const d = d1 + miles(a1, a2) + miles(a2, to);
+        if (d <= D * 1.4 + 400) two.push([d, [from, a1, a2, to]]);
+      }
+    }
+    two.sort((x, y) => x[0] - y[0]).slice(0, limit).forEach(([, p]) => push(p));
+  }
+  return out;
+}
+
+// Ends of a chart's coverage (shared with quote()).
+function fits(chart, from, to) {
+  if (chart.scope && !(chart.scope.includes(broad(regionOf(from))) && chart.scope.includes(broad(regionOf(to))))) return false;
+  if (chart.touchCountries && !(chart.touchCountries.includes(from.country) || chart.touchCountries.includes(to.country))) return false;
+  return true;
+}
+
+// One award on one chart over consecutive flights pts[0] -> ... -> pts[n]. Every flight must be
+// flown by an airline the chart can book (one airline for the whole award when `onePartner`).
+// Hub-based charts (zones, route, region) only allow connecting at their hub; region charts that
+// price by where you start and end (United, SAS) allow any connection.
+export function priceAward(chart, pts, legs, ap, byId = {}, net = null) {
+  const key = net && `${chart.id}|${pts.map((a) => a.iata).join('-')}|${legs.map((l) => l.join('.')).join('|')}`;
+  if (key && net.cache.has(key)) return net.cache.get(key);
+  const r = priceAward0(chart, pts, legs, ap, byId, net);
+  if (key) net.cache.set(key, r);
+  return r;
+}
+function priceAward0(chart, pts, legs, ap, byId, net) {
+  const cs = chart.carriers;
+  if (!cs) return null;
+  const flown = legs.map((l) => l.filter((c) => cs.includes(c)));
+  if (flown.some((l) => !l.length)) return null;
+  let airline = null;
+  if (chart.onePartner) {
+    airline = flown.reduce((acc, l) => acc.filter((c) => l.includes(c)));
+    if (!airline.length) return null;
+  }
+  const from = pts[0], to = pts[pts.length - 1], mids = pts.slice(1, -1);
+  if (!fits(chart, from, to)) return null;
+  if ((chart.unless || []).some((id) => byId[id] && priceAward(byId[id], pts, legs, ap, byId, net))) return null;
+  let dist = 0;
+  const legMiles = [];
+  for (let i = 1; i < pts.length; i++) { legMiles.push(miles(pts[i - 1], pts[i])); dist += legMiles[i - 1]; }
+  const via = mids.map((a) => a.iata).join(', ') || null;
+  const by = (airline || flown.map((l) => l[0]));
+  const carriers = [...new Set(Array.isArray(by) ? by : [by])];
+  if (chart.type === 'distance') {
+    let p;
+    if (chart.perSegment) { p = prices(band(chart.bands, legMiles[0], chart.shortSplit)); for (const m of legMiles.slice(1)) p = addPrices(p, prices(band(chart.bands, m, chart.shortSplit))); }
+    else p = prices(band(chart.bands, dist, chart.shortSplit));
+    return p && { prices: p, distance: dist, via, carriers, note: chart.perSegment && mids.length ? `priced per flight (${legMiles.length} flights)` : null };
+  }
+  if (chart.type === 'regionDistance' && !chart.via) {
+    const z = [atmosZone(regionOf(from)), atmosZone(regionOf(to))];
+    const zone = z.includes('APAC') ? 'APAC' : z.includes('EMEA') ? 'EMEA' : 'AMERICAS';
+    const p = prices(band(chart.charts[zone], dist, null));
+    return p && { prices: p, distance: dist, via, carriers };
+  }
+  const q = quote(chart, from, to, ap, byId);
+  if (!q) return null;
+  if (!['fromRegion', 'pairZones', 'flat'].includes(chart.type)) {
+    // Hub-based: connections only at the chart's hub (the quote's via).
+    if ((q.via || '') !== mids.map((a) => a.iata).join(', ')) return null;
+    if (q.note && /^fly (from|into)/.test(q.note)) return null; // the routing already picks the airport
+  }
+  return { ...q, distance: dist, via, carriers };
+}
+
+// Charts that can book a flight flown by any of these airlines (memoised per set of airlines).
+function chartsFor(charts, carriers, net) {
+  const k = `#${carriers.join('.')}`;
+  let v = net.cache.get(k);
+  if (!v) { v = charts.filter((c) => c.carriers.some((x) => carriers.includes(x))); net.cache.set(k, v); }
+  return v;
+}
+
+// Every way to book a routing: one award, or two consecutive awards on different charts.
+function bookings(charts, r, ap, byId, net) {
+  const n = r.legs.length;
+  const out = [];
+  for (let mask = 0; mask < 1 << (n - 1); mask++) {
+    const groups = [];
+    let s = 0;
+    for (let i = 0; i < n; i++) if (i === n - 1 || mask & (1 << i)) { groups.push([s, i + 1]); s = i + 1; }
+    if (groups.length > 2) continue; // at most two awards: more is impractical to book
+    const cands = groups.map(([a, b]) => {
+      const pts = r.pts.slice(a, b + 1), legs = r.legs.slice(a, b);
+      const list = [];
+      // Only charts that can book every flight in the group.
+      const usable = legs.map((l) => chartsFor(charts, l, net)).reduce((x, y) => x.filter((c) => y.includes(c)));
+      for (const c of usable) { const q = priceAward(c, pts, legs, ap, byId, net); if (q) list.push({ chart: c, pts, q }); }
+      return list.sort((x, y) => Math.min(...Object.values(x.q.prices)) - Math.min(...Object.values(y.q.prices))).slice(0, groups.length > 1 ? 6 : 99);
+    });
+    if (cands.some((l) => !l.length)) continue;
+    const rec = (i, acc) => {
+      if (i === cands.length) { out.push(acc); return; }
+      for (const c of cands[i]) {
+        if (acc.length && acc[acc.length - 1].chart.id === c.chart.id) continue; // same chart twice = the one-award case
+        rec(i + 1, [...acc, c]);
+      }
+    };
+    rec(0, []);
+  }
+  return out;
+}
+
+// What a balance can put toward an option made of parts from one or more buckets.
+// RevPoints top up one bucket (BA, Qatar or the Avios pool): the one that is shortest.
+function coverage(milesState, needBy) {
+  const bal = (id) => milesState.programs[id]?.balance || 0;
+  const rp = milesState.revpoints;
+  const revTotal = rp ? Math.floor(rp.balance * (rp.rate || 1)) : 0;
+  const rows = Object.entries(needBy).map(([bucket, need]) => {
+    const own = bucket === 'pool' ? POOL.reduce((t, id) => t + bal(id), 0) : bal(bucket);
+    return { bucket, need, own, revOk: ['bac', 'qrpc', 'pool'].includes(bucket) && revTotal > 0 };
+  });
+  let revTo = null;
+  for (const r of rows) if (r.revOk && (!revTo || r.need - r.own > revTo.need - revTo.own)) revTo = r;
+  let ratio = 0, used = 0, own = 0, short = 0;
+  for (const r of rows) {
+    const have = r.own + (r === revTo ? revTotal : 0);
+    ratio = Math.max(ratio, have > 0 ? r.need / have : Infinity);
+    own += Math.min(r.own, r.need);
+    if (r === revTo) used = Math.max(0, Math.min(revTotal, r.need - r.own));
+    short += Math.max(0, r.need - have);
+  }
+  return { ratio, own, rev: used, revAvail: revTo ? revTotal : 0, short, rows };
+}
+
+const routeText = (pts) => pts.map((a) => a.iata).join('-');
+
+// Redemption options between two airports from real routings. Same shape as the per-chart quotes,
+// plus `parts` (one per award), `route`, `legs` (who flies each flight) and `ratio` (need / balance,
+// worst bucket). Keeps the cheapest routing per cabin for each programme (or mix of programmes).
+// Nearby airports (same city, under 75 km) are tried too: "fly into KIX".
+export function routeQuotes(awards, milesState, from, to, ap, net) {
+  const byId = Object.fromEntries(awards.charts.map((c) => [c.id, c]));
+  const charts = awards.charts.filter((c) => c.carriers);
+  const near = (a) => {
+    const list = [a];
+    if (!net.adj.has(a.iata) || (net.adj.get(a.iata).size < 40)) {
+      for (const b of ap.list) if (b !== a && net.adj.has(b.iata) && km(a, b) < 75) list.push(b);
+    }
+    return list.slice(0, 4);
+  };
+  const best = new Map();
+  for (const f of near(from)) for (const t of near(to)) {
+    if (f.iata === t.iata) continue;
+    for (const r of findRoutings(net, ap, f, t)) {
+      const detour = r.distance > miles(f, t) * 1.3 + 200;
+      for (const parts of bookings(charts, r, ap, byId, net)) {
+        // A long way round is only worth it as one award (Finnair's free Helsinki connections).
+        if (detour && new Set(parts.map((p) => bucketOf(p.chart.program))).size > 1) continue;
+        for (const cabin of CABINS) {
+          if (!parts.every((p) => p.q.prices[cabin])) continue;
+          const needBy = {};
+          const ps = parts.map((p) => {
+            const cost = p.q.prices[cabin];
+            const dyn = p.chart.dynamic || null;
+            const buffer = dyn ? Math.ceil((cost * (dyn.buffer || 0.25)) / 100) * 100 : 0;
+            const b = bucketOf(p.chart.program);
+            needBy[b] = (needBy[b] || 0) + cost + buffer;
+            return { chart: p.chart.id, program: p.chart.program, bucket: b, label: p.chart.label, bookWith: p.chart.bookWith || null, from: p.pts[0].iata, to: p.pts[p.pts.length - 1].iata, route: routeText(p.pts), carriers: p.q.carriers, cost, buffer, dynamic: dyn ? { url: dyn.url || null, note: dyn.note || null, buffer: dyn.buffer || 0.25, label: dyn.label || 'variable pricing' } : null, note: p.q.note || null, confidence: p.chart.confidence };
+          });
+          const sig = `${cabin}|${[...new Set(ps.map((p) => p.bucket))].sort().join('+')}`;
+          const cost = ps.reduce((t, p) => t + p.cost, 0), buffer = ps.reduce((t, p) => t + p.buffer, 0), need = cost + buffer;
+          const prev = best.get(sig);
+          const swap = [f !== from ? `fly from ${f.iata}` : '', t !== to ? `fly into ${t.iata}` : ''].filter(Boolean).join(', ');
+          const rank = need + (swap ? 1 : 0) + r.legs.length * 0.01;
+          if (prev && prev.rank <= rank) continue;
+          best.set(sig, { rank, cabin, ps, needBy, cost, buffer, need, r, swap });
+        }
+      }
+    }
+  }
+  const out = [];
+  for (const o of best.values()) {
+    const cv = coverage(milesState, o.needBy);
+    const main = o.ps.slice().sort((a, b) => b.cost - a.cost)[0];
+    const split = new Set(o.ps.map((p) => p.bucket)).size > 1;
+    const dynPart = o.ps.find((p) => p.dynamic);
+    const have = split ? cv.own + cv.rev : spendable(milesState, main.program).points;
+    const s = spendable(milesState, main.program);
+    const legs = o.r.legs.map((l, i) => ({ from: o.r.pts[i].iata, to: o.r.pts[i + 1].iata, carriers: l }));
+    out.push({
+      chart: o.ps.map((p) => p.chart).join('+'), program: main.program, bucket: split ? o.ps.map((p) => p.bucket).join('+') : main.bucket, split,
+      bookWith: o.ps.length === 1 ? main.bookWith : null, label: o.ps.map((p) => p.label).join(' + '), cabin: o.cabin,
+      cost: o.cost, buffer: o.buffer, need: o.need, returnCost: o.cost * 2, returnBuffer: o.buffer * 2, returnNeed: o.need * 2,
+      dynamic: dynPart ? dynPart.dynamic : null, distance: o.r.distance, via: o.r.pts.slice(1, -1).map((a) => a.iata).join(', ') || null,
+      route: routeText(o.r.pts), legs, parts: o.ps, swap: o.swap || null,
+      note: [o.swap, o.ps.length === 1 ? main.note : null].filter(Boolean).join('; ') || null,
+      confidence: o.ps.some((p) => p.confidence === 'estimate') ? 'estimate' : main.confidence,
+      have, own: split ? cv.own : s.own, pooled: !split && s.pooled && o.need > s.own,
+      rev: cv.rev, bucketOwn: split ? cv.own : s.bucketOwn, revAvail: split ? cv.rev : s.rev,
+      baseEnough: coverage(milesState, Object.fromEntries(Object.keys(o.needBy).map((b) => [b, o.ps.filter((p) => p.bucket === b).reduce((t, p) => t + p.cost, 0)]))).short === 0,
+      enough: cv.short === 0, enoughReturn: coverage(milesState, Object.fromEntries(Object.entries(o.needBy).map(([b, v]) => [b, v * 2]))).short === 0,
+      short: cv.short, ratio: cv.ratio, buckets: cv.rows.map((r) => ({ bucket: r.bucket, need: r.need, own: r.own })),
+    });
+  }
+  // Split bookings (two programmes) are only worth showing where one programme alone can't do it:
+  // up to two that your balances cover when no single programme does, or the single closest one.
+  const keep = [];
+  for (const cabin of CABINS) {
+    const mine = out.filter((q) => q.cabin === cabin);
+    const singles = mine.filter((q) => !q.split);
+    const splits = mine.filter((q) => q.split && new Set(q.parts.map((p) => p.bucket)).size === 2).sort((a, b) => a.ratio - b.ratio || a.need - b.need);
+    keep.push(...singles);
+    if (singles.some((q) => q.enough)) continue;
+    const ok = splits.filter((q) => q.enough);
+    if (ok.length) keep.push(...ok.slice(0, 2));
+    else {
+      const bestSingle = Math.min(...singles.map((q) => q.ratio));
+      if (splits[0] && splits[0].ratio < bestSingle) keep.push(splits[0]);
+    }
+  }
+  return keep.sort((a, b) => CABINS.indexOf(a.cabin) - CABINS.indexOf(b.cabin) || a.ratio - b.ratio || a.need - b.need);
+}
+
 // What the user can spend on a chart: its program's balance, or the whole pool for the Aer Lingus /
 // Finnair / Iberia Avios pool.
 export function spendable(milesState, program) {
@@ -291,8 +564,15 @@ export function spendable(milesState, program) {
   return { points: own + rev, own: bal(program), bucketOwn: own, rev, pooled: POOL.includes(program) && own > bal(program) };
 }
 
+// Redemption options between two airports. With route networks: real routings, priced leg by leg
+// (routeQuotes). Without: each chart's own estimate of the route (the older, rougher method).
+export function quotesBetween(awards, milesState, from, to, ap, net = null) {
+  if (net) return routeQuotes(awards, milesState, from, to, ap, net);
+  return chartQuotes(awards, milesState, from, to, ap);
+}
+
 // Every chart's price between two airports, with whether the balance covers it.
-export function quotesBetween(awards, milesState, from, to, ap) {
+export function chartQuotes(awards, milesState, from, to, ap) {
   const out = [];
   const byId = Object.fromEntries(awards.charts.map((c) => [c.id, c]));
   for (const chart of awards.charts) {
@@ -329,6 +609,9 @@ export function progressOf(q, mult = 1) {
   return { own: own / total, rev: revUsed / total, pct: (own + revUsed) / total, revUsed, base: cost / total, have: own + revUsed, cost, buffer };
 }
 
+// Cost as a share of the balance that pays for it (the worst bucket, for split bookings).
+export const ratioOf = (q) => q.ratio ?? (q.have > 0 ? q.need / q.have : Infinity);
+
 // ---------- clusters of saved places ----------
 
 // Groups saved travel places by their nearest big airport.
@@ -357,12 +640,12 @@ export function clusters(items, ap, { exclude = null, maxKm = 300 } = {}) {
 //   (share of the balance it needs: under 1 = affordable now; smaller = more comfortably),
 //   'places' ranks by how many saved places are around that airport.
 // trip: 'oneway' or 'return' (prices doubled for the ranking).
-export function recommend({ awards, milesState, ap, items, trips = [], origin, limit = 12, cabins = CABINS, expiring = {}, sort = 'closest', trip = 'oneway' }) {
+export function recommend({ awards, milesState, ap, items, trips = [], origin, limit = 12, cabins = CABINS, expiring = {}, sort = 'closest', trip = 'oneway', net = null }) {
   if (!origin) return [];
   const cl = clusters(items, ap, { exclude: origin });
   const out = [];
   for (const c of cl) {
-    const quotes = quotesBetween(awards, milesState, origin, c.airport, ap).filter((q) => cabins.includes(q.cabin));
+    const quotes = quotesBetween(awards, milesState, origin, c.airport, ap, net).filter((q) => cabins.includes(q.cabin));
     const affordable = quotes.filter((q) => q.enough);
     // Up to 3 affordable options per cabin, one per balance (the Avios pool shows only its cheapest
     // itinerary across Aer Lingus, Finnair and Iberia): miles expiring soon first, then the
@@ -372,7 +655,7 @@ export function recommend({ awards, milesState, ap, items, trips = [], origin, l
     const picks = [];
     for (const cabin of CABINS) {
       const seen = new Set();
-      const opts = affordable.filter((q) => q.cabin === cabin).sort((a, b) => soon(a) - soon(b) || a.need / Math.max(1, a.have) - b.need / Math.max(1, b.have)).filter((q) => !seen.has(q.bucket) && seen.add(q.bucket)).slice(0, 3);
+      const opts = affordable.filter((q) => q.cabin === cabin).sort((a, b) => soon(a) - soon(b) || ratioOf(a) - ratioOf(b)).filter((q) => !seen.has(q.bucket) && seen.add(q.bucket)).slice(0, 3);
       if (opts.length) { best[cabin] = opts[0]; picks.push(...opts); }
     }
     // Closest option you can't afford yet: prefer balances you actually hold.
@@ -384,7 +667,7 @@ export function recommend({ awards, milesState, ap, items, trips = [], origin, l
     const mult = trip === 'return' ? 2 : 1;
     // Closest option: the smallest cost as a share of its balance (own points + RevPoints it can use).
     let closest = null, closeness = Infinity;
-    for (const q of quotes) { const r = q.have > 0 ? (q.need * mult) / q.have : Infinity; if (r < closeness) { closeness = r; closest = q; } }
+    for (const q of quotes) { const r = ratioOf(q) * mult; if (r < closeness) { closeness = r; closest = q; } }
     const progress = closest ? progressOf(closest, mult) : null;
     out.push({ airport: c.airport, distance: miles(origin, c.airport), count: c.items.length, closeness, closest, progress, sample: c.items.slice(0, 6).map((i) => i.name), types, trips: tripNames, best, picks, affordable, nearest, quotes });
   }

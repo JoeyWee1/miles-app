@@ -26,7 +26,7 @@ let view = { tab: ['#rules', '#settings', '#redeem', '#redemptions'].includes(lo
 let sync = { busy: false, error: null, last: 0, timer: null };
 
 const configured = () => settings.owner && settings.repo && settings.token;
-const store = () => new GitHubStore({ ...settings, pattern: /^(miles|awards)\.json$/ });
+const store = () => new GitHubStore({ ...settings, pattern: /^(miles|awards|networks)\.json$/ });
 const travelRepo = () => settings.travelRepo || 'travel-data';
 let travel = loadLS(LS.travel, null); // { sha, items, trips, error }
 let airports = null;
@@ -47,6 +47,18 @@ async function loadTravel() {
   try { saveLS(LS.travel, travel); } catch { /* storage full: keep in memory */ }
   if (view.tab === 'redeem' || view.tab === 'redemptions') render();
 }
+
+// Route networks (miles-data/networks.json): which airlines fly which routes. With them, redemption
+// options follow real routings; without, each chart estimates the route itself.
+let netCache = { src: null, net: null };
+function networks(ap) {
+  const src = remote?.files['networks.json'];
+  if (!src || !ap) return null;
+  if (netCache.src !== src) { try { netCache = { src, net: awardsCore.loadNetworks(src, ap) }; } catch { netCache = { src, net: null }; } }
+  return netCache.net;
+}
+// Redemption ideas take a moment to work out, so keep the last result until something changes.
+let recCache = { key: null, recs: null };
 
 async function loadAirports() {
   if (airports) return airports;
@@ -301,14 +313,24 @@ function optionLine(q, ret) {
   const expiring = exp.date && exp.days <= 180 ? ` <span class="lv-amber small">uses miles expiring ${niceDate(exp.date)}</span>` : '';
   const pooled = q.bucket === 'pool' ? ` <span class="muted small">(Avios pool, book with ${esc(q.bookWith || p.name)}${q.pooled ? '; move Avios there first' : ''})</span>` : '';
   const special = q.note && /adds no|^fly |, then /.test(q.note);
-  const via = special ? ` <span class="muted small">${esc(q.note)}</span>` : q.via ? ` <span class="muted small">via ${esc(q.via)}</span>` : '';
+  const via = q.legs ? routeLine(q) : special ? ` <span class="muted small">${esc(q.note)}</span>` : q.via ? ` <span class="muted small">via ${esc(q.via)}</span>` : '';
   const revNeed = Math.max(0, Math.min(q.revAvail || 0, need - (q.bucketOwn || 0)));
   const rev = ok && revNeed ? ` <span class="small">uses ${fmt(Math.ceil(revNeed / (state.revpoints?.rate || 1)))} RevPoints</span>` : '';
-  const price = buf ? splitText(q.have, cost, buf, q.program) : fmtPts(q.program, cost);
-  return `<li class="${ok ? '' : 'short'}"><b>${esc(awardsCore.CABIN_NAME[q.cabin])}</b>: ${price}${dynLink(q)} <span class="muted small">${esc(q.bucket === 'pool' ? '' : q.bookWith ? `${p.name} → ${q.bookWith}` : p.name)}${q.confidence === 'estimate' ? ', estimate' : ''}</span>${via}${pooled}${rev}${expiring}${ok ? '' : ` <span class="small lv-red">short ${fmt(need - q.have)}</span>`}</li>`;
+  const price = buf ? splitText(q.have, cost, buf, q.split ? null : q.program) : q.split ? `${fmt(cost)} points` : fmtPts(q.program, cost);
+  const who = q.split ? 'two programmes' : q.bucket === 'pool' ? '' : q.bookWith ? `${p.name} → ${q.bookWith}` : p.name;
+  const short = ret ? Math.max(0, need - q.have) : q.short ?? need - q.have;
+  return `<li class="${ok ? '' : 'short'}"><b>${esc(awardsCore.CABIN_NAME[q.cabin])}</b>: ${price}${dynLink(q)} <span class="muted small">${esc(who)}${q.confidence === 'estimate' ? ', estimate' : ''}</span>${via}${q.split ? '' : pooled}${rev}${expiring}${ok ? '' : ` <span class="small lv-red">short ${fmt(short)}</span>`}</li>`;
 }
 
-const unitOf = (id) => (core.PROGRAMS[id].unit === 'points' ? `${core.PROGRAMS[id].name} points` : core.PROGRAMS[id].unit);
+// The routing: "OSL–LHR BA · LHR–IAD BA/UA", and for a booking in two awards, what each one costs.
+function routeLine(q) {
+  const legs = q.legs.map((l) => `${l.from}–${l.to} ${l.carriers.join('/')}`).join(' · ');
+  const parts = q.parts.length > 1 ? `<br><span class="small">${q.parts.map((x) => `${esc(core.PROGRAMS[x.program].name)} ${fmt(x.cost)}${x.buffer ? `<span class="buf">+${fmt(x.buffer)}</span>` : ''} for ${esc(x.route)}`).join(' + ')}</span>` : '';
+  const note = [q.swap, q.parts.length === 1 ? q.parts[0].note : null].filter(Boolean).join('; ');
+  return `<br><span class="muted small route">${esc(legs)}${note ? `, ${esc(note)}` : ''}</span>${parts}`;
+}
+
+const unitOf = (id) => (!id ? 'points' : core.PROGRAMS[id].unit === 'points' ? `${core.PROGRAMS[id].name} points` : core.PROGRAMS[id].unit);
 // Balance split across the price and the buffer, each coloured by how full it is:
 // "75 / 75 base · 25 / 50 buffer" (green = covered, amber = part, red = none).
 const fillClass = (got, of) => (got >= of ? 'fill-full' : got > 0 ? 'fill-part' : 'fill-none');
@@ -331,8 +353,8 @@ function redeemBar(r, ret) {
   const pct = Math.min(100, Math.round(g.pct * 100));
   const ok = g.pct >= 1;
   const revTxt = g.revUsed ? ` incl. ${fmt(Math.ceil(g.revUsed / rate))} RevPoints` : '';
-  const frac = splitText(q.have, g.cost, g.buffer, q.program);
-  const where = q.bucket === 'pool' ? 'Avios pool' : core.PROGRAMS[q.program].name;
+  const frac = splitText(q.have, g.cost, g.buffer, q.split ? null : q.program);
+  const where = q.split ? q.parts.map((x) => core.PROGRAMS[x.program].name).join(' + ') : q.bucket === 'pool' ? 'Avios pool' : core.PROGRAMS[q.program].name;
   const label = `${ok ? 'Covered: ' : `${pct}%: `}${esc(awardsCore.CABIN_NAME[q.cabin])} with ${esc(where)}, ${frac}${revTxt}${dynLink(q)}`;
   const w = (x) => `${Math.max(0, Math.round(x * 1000) / 10)}%`;
   // Fill up to the chart price in blue (own, then RevPoints); anything past it fills the buffer in amber.
@@ -353,7 +375,10 @@ function renderRedeem(main) {
   else if (!loc) body = '<section class="card empty"><p>Tell me where you are to see what your miles can get you.</p></section>';
   else if (!travel || (!travel.items.length && !travel.error)) body = '<p class="muted">Loading your saved places…</p>';
   else {
-    const recs = awardsCore.recommend({ awards: aw, milesState: state, ap, items: travel.items, trips: travel.trips, origin: loc, limit: 15, cabins: redeemPrefs.cabins, expiring: core.expiringDays(state), sort: redeemPrefs.sort, trip: redeemPrefs.trip });
+    const net = networks(ap);
+    const key = JSON.stringify([remote?.sha, state.programs, state.revpoints, loc.iata, travel.sha, redeemPrefs, !!net]);
+    if (recCache.key !== key) recCache = { key, recs: awardsCore.recommend({ awards: aw, milesState: state, ap, items: travel.items, trips: travel.trips, origin: loc, limit: 15, cabins: redeemPrefs.cabins, expiring: core.expiringDays(state), sort: redeemPrefs.sort, trip: redeemPrefs.trip, net }) };
+    const recs = recCache.recs;
     body = recs.length ? `<div class="miles-grid">${recs.map((r) => {
       const show = r.picks.filter((q) => !ret || q.enoughReturn);
       const near = !show.length ? (ret ? r.quotes.slice().sort((a, b) => (a.returnNeed - a.have) - (b.returnNeed - b.have))[0] : r.nearest) : null;
@@ -362,14 +387,14 @@ function renderRedeem(main) {
         <div class="row between"><div><div class="pname">${esc(awardsCore.placeName(r.airport))} <span class="muted">${esc(r.airport.iata)}</span></div><div class="muted small">${esc(r.airport.name)} · ${fmt(r.distance)} mi from ${esc(loc.iata)}</div></div><span class="tierbadge">${r.count} saved</span></div>
         ${r.progress ? redeemBar(r, ret) : ''}
         <p class="small muted">${esc(r.sample.slice(0, 4).join(' · '))}${r.count > 4 ? ' …' : ''}${typeList ? `<br>${esc(typeList)}` : ''}${r.trips.length ? `<br>Trips: ${esc(r.trips.join(', '))}` : ''}</p>
-        ${show.length ? `<ul class="opts">${show.map((q) => optionLine(q, ret)).join('')}</ul>` : `<p class="small">Not enough yet.${near ? ` Closest: ${esc(awardsCore.CABIN_NAME[near.cabin])} with ${esc(core.PROGRAMS[near.program].name)}, ${fmtPts(near.program, ret ? near.returnCost : near.cost)}${near.buffer ? ` + ${fmt(ret ? near.returnBuffer : near.buffer)} buffer` : ''} (short ${fmt((ret ? near.returnNeed : near.need) - near.have)}).` : ''}</p>`}
+        ${show.length ? `<ul class="opts">${show.map((q) => optionLine(q, ret)).join('')}</ul>` : `<p class="small">Not enough yet.${near ? ` Closest: ${esc(awardsCore.CABIN_NAME[near.cabin])} with ${esc(near.split ? near.parts.map((x) => core.PROGRAMS[x.program].name).join(' + ') : core.PROGRAMS[near.program].name)}, ${near.split ? `${fmt(ret ? near.returnCost : near.cost)} points` : fmtPts(near.program, ret ? near.returnCost : near.cost)}${near.buffer ? ` + ${fmt(ret ? near.returnBuffer : near.buffer)} buffer` : ''} (short ${fmt((ret ? near.returnNeed : near.need) - near.have)}).` : ''}</p>`}
         <details><summary class="small">All prices</summary><ul class="opts all">${r.quotes.map((q) => optionLine(q, ret)).join('')}</ul></details>
       </article>`;
     }).join('')}</div>` : '<section class="card"><p class="muted">No saved places with coordinates away from here yet.</p></section>';
   }
   let check = '';
   if (aw && loc && checkDest) {
-    const qs = awardsCore.quotesBetween(aw, state, loc, checkDest, ap).filter((q) => redeemPrefs.cabins.includes(q.cabin));
+    const qs = awardsCore.quotesBetween(aw, state, loc, checkDest, ap, networks(ap)).filter((q) => redeemPrefs.cabins.includes(q.cabin));
     check = `<section class="card"><h3>${esc(loc.iata)} → ${esc(awardsCore.placeName(checkDest))} (${esc(checkDest.iata)}) <span class="muted small">${fmt(awardsCore.miles(loc, checkDest))} mi</span></h3>${qs.length ? `<ul class="opts">${qs.map((q) => optionLine(q, ret)).join('')}</ul>` : '<p class="muted">None of the tables cover this route.</p>'}</section>`;
   }
   main.innerHTML = `
@@ -393,7 +418,7 @@ function renderRedeem(main) {
     ${check}
     ${loc && travel && !travel.error ? `<h3>Ideas from your saved places</h3>` : ''}
     ${body}
-    <p class="small muted">Saver / off-peak one-way prices, before taxes and surcharges. Programmes marked variable pricing show the usual floor price <span class="buf">+ a buffer</span> for dearer dates, and only count as covered when you have both. Seats on these prices are limited, so check availability before moving points. ${aw ? `Award tables checked ${niceDate(aw.checked)}${age > 35 ? ` <span class="lv-amber">(${age} days ago, the monthly refresh may have failed)</span>` : ''}.` : ''} Sources are in miles-data/awards.json.</p>`;
+    <p class="small muted">Saver / off-peak one-way prices, before taxes and surcharges. Programmes marked variable pricing show the usual floor price <span class="buf">+ a buffer</span> for dearer dates, and only count as covered when you have both. Seats on these prices are limited, so check availability before moving points. ${networks(ap) ? `Routings come from real schedules (${Object.keys(networks(ap).carriers).length} airlines, updated ${niceDate(networks(ap).built)}): each flight is priced with the programmes that can book the airline flying it, and two programmes are combined only when one alone can't cover it. ` : 'No route networks (networks.json) yet, so routings are estimated. '}${aw ? `Award tables checked ${niceDate(aw.checked)}${age > 35 ? ` <span class="lv-amber">(${age} days ago, the monthly refresh may have failed)</span>` : ''}.` : ''} Sources are in miles-data/awards.json.</p>`;
   const fillList = (input, list) => input.addEventListener('input', () => {
     list.innerHTML = awardsCore.searchAirports(ap, input.value, 8).map((a) => `<option value="${esc(a.iata)}">${esc(a.city || '')} · ${esc(a.name)}</option>`).join('');
   });
