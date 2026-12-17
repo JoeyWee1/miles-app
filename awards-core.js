@@ -4,7 +4,10 @@
 
 export const CABINS = ['Y', 'W', 'J', 'F'];
 export const CABIN_NAME = { Y: 'Economy', W: 'Premium economy', J: 'Business', F: 'First' };
-export const AVIOS_PROGRAMS = ['bac', 'qrpc', 'aerclub'];
+// Which balance pays for a chart: BA and Qatar Avios stand alone; Aer Lingus, Finnair and Iberia
+// Avios are one pool (free transfers between them). Every other program is its own bucket.
+export const POOL = ['aerclub', 'finnair', 'iberia'];
+export const bucketOf = (program) => (POOL.includes(program) ? 'pool' : program);
 
 // ---------- airports ----------
 
@@ -24,6 +27,7 @@ const NICKNAMES = {
   chicago: 'ORD', seattle: 'SEA', washington: 'IAD', boston: 'BOS', vancouver: 'YVR', toronto: 'YYZ', beijing: 'PEK', shanghai: 'PVG', taipei: 'TPE',
   penang: 'PEN', 'kota kinabalu': 'BKI', kuching: 'KCH', jakarta: 'CGK', bali: 'DPS', manila: 'MNL', delhi: 'DEL', mumbai: 'BOM', zurich: 'ZRH',
   rome: 'FCO', milan: 'MXP', madrid: 'MAD', barcelona: 'BCN', amsterdam: 'AMS', frankfurt: 'FRA', munich: 'MUC', athens: 'ATH', honolulu: 'HNL',
+  edinburgh: 'EDI', glasgow: 'GLA', aberdeen: 'ABZ', inverness: 'INV', helsinki: 'HEL', manchester: 'MAN', lisbon: 'LIS',
   christchurch: 'CHC', wellington: 'WLG', queenstown: 'ZQN', perth: 'PER', brisbane: 'BNE',
 };
 
@@ -125,6 +129,8 @@ export function quote(chart, from, to, ap) {
   if (!from || !to || from.iata === to.iata) return null;
   // scope: both ends must be in these broad regions (e.g. Aer Lingus only flies Europe and North America)
   if (chart.scope && !(chart.scope.includes(broad(regionOf(from))) && chart.scope.includes(broad(regionOf(to))))) return null;
+  // bigAirports: both ends must be big airports (charts for airline networks that skip small regional fields)
+  if (chart.bigAirports && !(from.large && to.large)) return null;
   const direct = miles(from, to);
   const sensible = (via) => via <= direct * 1.5 + 300; // don't route through a hub on the other side of the world
   if (chart.type === 'distance') {
@@ -138,6 +144,21 @@ export function quote(chart, from, to, ap) {
     const dist = viaHub ? miles(from, viaHub) + miles(viaHub, to) : direct;
     const p = prices(band(chart.bands, dist, chart.shortSplit));
     return p && { prices: p, distance: dist, via: viaHub ? viaHub.iata : null, note: chart.perSegment ? 'nonstop price; a connection costs two awards' : null };
+  }
+  if (chart.type === 'zones') {
+    // Prices from a hub by destination zone; a zone matches countries or detailed regions.
+    const hub = ap.byIata.get(chart.hub);
+    const zone = (a) => chart.zones.find((z) => (z.airports || []).includes(a.iata) || (z.countries || []).includes(a.country) || (z.regions || []).includes(regionOf(a)));
+    const leg = (a) => { const z = zone(a); return z ? prices(z) : null; };
+    if (from.iata === hub.iata) { const p = leg(to); return p && { prices: p, distance: direct, via: null }; }
+    if (to.iata === hub.iata) { const p = leg(from); return p && { prices: p, distance: direct, via: null }; }
+    if (!sensible(miles(from, hub) + miles(hub, to))) return null;
+    const p = addPrices(leg(from), leg(to));
+    return p && { prices: p, distance: miles(from, hub) + miles(hub, to), via: hub.iata, note: `two awards through ${hub.iata}` };
+  }
+  if (chart.type === 'flat') {
+    if (!(chart.countries.includes(from.country) && chart.countries.includes(to.country))) return null;
+    return { prices: prices(chart.prices), distance: direct, via: null, note: chart.flatNote || null };
   }
   if (chart.type === 'regionDistance') {
     const z = [atmosZone(regionOf(from)), atmosZone(regionOf(to))];
@@ -186,12 +207,12 @@ export function quote(chart, from, to, ap) {
   return null;
 }
 
-// What the user can spend on a chart: its program's balance, or all their Avios for Avios charts
-// (BA, Qatar and Aer Lingus Avios move between each other for free).
+// What the user can spend on a chart: its program's balance, or the whole pool for the Aer Lingus /
+// Finnair / Iberia Avios pool.
 export function spendable(milesState, program) {
   const bal = (id) => milesState.programs[id]?.balance || 0;
-  if (AVIOS_PROGRAMS.includes(program)) {
-    const total = AVIOS_PROGRAMS.reduce((t, id) => t + bal(id), 0);
+  if (POOL.includes(program)) {
+    const total = POOL.reduce((t, id) => t + bal(id), 0);
     return { points: total, own: bal(program), pooled: total > bal(program) };
   }
   return { points: bal(program), own: bal(program), pooled: false };
@@ -207,10 +228,14 @@ export function quotesBetween(awards, milesState, from, to, ap) {
     for (const cabin of CABINS) {
       const cost = q.prices[cabin];
       if (!cost) continue;
-      out.push({ chart: chart.id, program: chart.program, label: chart.label, cabin, cost, returnCost: cost * 2, distance: q.distance, via: q.via, note: q.note || null, confidence: chart.confidence, have: s.points, own: s.own, pooled: s.pooled && cost > s.own, enough: s.points >= cost, enoughReturn: s.points >= cost * 2, short: Math.max(0, cost - s.points) });
+      out.push({ chart: chart.id, program: chart.program, bucket: bucketOf(chart.program), bookWith: chart.bookWith || null, label: chart.label, cabin, cost, returnCost: cost * 2, distance: q.distance, via: q.via, note: q.note || null, confidence: chart.confidence, have: s.points, own: s.own, pooled: s.pooled && cost > s.own, enough: s.points >= cost, enoughReturn: s.points >= cost * 2, short: Math.max(0, cost - s.points) });
     }
   }
-  return out.sort((a, b) => CABINS.indexOf(a.cabin) - CABINS.indexOf(b.cabin) || a.cost / Math.max(1, a.have) - b.cost / Math.max(1, b.have));
+  // The Avios pool shows only its cheapest itinerary per cabin across Aer Lingus, Finnair and Iberia.
+  const cheapestPool = {};
+  for (const q of out) if (q.bucket === 'pool' && (!cheapestPool[q.cabin] || q.cost < cheapestPool[q.cabin].cost)) cheapestPool[q.cabin] = q;
+  return out.filter((q) => q.bucket !== 'pool' || cheapestPool[q.cabin] === q)
+    .sort((a, b) => CABINS.indexOf(a.cabin) - CABINS.indexOf(b.cabin) || a.cost / Math.max(1, a.have) - b.cost / Math.max(1, b.have));
 }
 
 // ---------- clusters of saved places ----------
@@ -248,14 +273,15 @@ export function recommend({ awards, milesState, ap, items, trips = [], origin, l
   for (const c of cl) {
     const quotes = quotesBetween(awards, milesState, origin, c.airport, ap).filter((q) => cabins.includes(q.cabin));
     const affordable = quotes.filter((q) => q.enough);
-    // Up to 3 affordable options per cabin, one per program: miles expiring soon first, then the
+    // Up to 3 affordable options per cabin, one per balance (the Avios pool shows only its cheapest
+    // itinerary across Aer Lingus, Finnair and Iberia): miles expiring soon first, then the
     // option that uses the smallest share of a balance.
-    const soon = (q) => (expiring[q.program] != null && expiring[q.program] <= 180 ? 0 : 1);
+    const soon = (q) => (POOL.includes(q.program) ? POOL.some((id) => expiring[id] != null && expiring[id] <= 180) : expiring[q.program] != null && expiring[q.program] <= 180) ? 0 : 1;
     const best = {};
     const picks = [];
     for (const cabin of CABINS) {
       const seen = new Set();
-      const opts = affordable.filter((q) => q.cabin === cabin).sort((a, b) => soon(a) - soon(b) || a.cost / Math.max(1, a.have) - b.cost / Math.max(1, b.have)).filter((q) => !seen.has(q.program) && seen.add(q.program)).slice(0, 3);
+      const opts = affordable.filter((q) => q.cabin === cabin).sort((a, b) => soon(a) - soon(b) || a.cost / Math.max(1, a.have) - b.cost / Math.max(1, b.have)).filter((q) => !seen.has(q.bucket) && seen.add(q.bucket)).slice(0, 3);
       if (opts.length) { best[cabin] = opts[0]; picks.push(...opts); }
     }
     const nearest = affordable.length ? null : quotes.slice().sort((a, b) => a.short / Math.max(1, a.cost) - b.short / Math.max(1, b.cost))[0] || null;

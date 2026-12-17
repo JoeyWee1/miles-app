@@ -41,7 +41,7 @@ export const PROGRAMS = {
     name: 'AerClub', airline: 'Aer Lingus', alliance: '',
     unit: 'Avios', statusUnit: 'Tier Credits', flightsUnit: 'Aer Lingus flights',
     expiry: { kind: 'inactivity', months: 36 },
-    expiryNote: 'All Avios expire after 36 months with no earning, spending, buying or transferring. Moving a few Avios to or from BA or Qatar counts.',
+    expiryNote: 'All Avios expire after 36 months with no earning, spending, buying or transferring. Moving a few Avios to or from Iberia or Finnair counts.',
     period: { kind: 'fiscal', startMonth: 4 },
     baseTier: 'Green',
     rules: [
@@ -120,6 +120,32 @@ export const PROGRAMS = {
     periodNote: 'Tier Points are collected 1 April to 31 March and reset after.',
     checked: '2026-12-17', source: 'https://britishairways.com/content/the-british-airways-club/about-tier-points',
   },
+  finnair: {
+    name: 'Finnair Plus', airline: 'Finnair', alliance: 'oneworld',
+    unit: 'Avios', statusUnit: 'tier points', flightsUnit: 'flights',
+    expiry: { kind: 'inactivity', months: 18 },
+    expiryNote: 'All Avios expire 18 months after your last earn or spend. Moving Avios to or from Iberia or Aer Lingus counts.',
+    period: { kind: 'anniversary' },
+    baseTier: 'Basic',
+    rules: [
+      { from: '2024-01-01', tiers: [{ name: 'Silver', points: 15000 }, { name: 'Gold', points: 45000 }, { name: 'Platinum', points: 80000 }, { name: 'Platinum Lumo', points: 300000 }] },
+    ],
+    periodNote: 'Counted over your personal 12-month tracking period from the month you joined. Platinum Lumo needs 250,000 of its points from Finnair flights.',
+    checked: '2026-12-17', source: 'https://www.finnair.com/INT/GB/finnair-plus/what-is-finnair-plus/rules',
+  },
+  iberia: {
+    name: 'Iberia Club', airline: 'Iberia', alliance: 'oneworld',
+    unit: 'Avios', statusUnit: 'Elite Points', flightsUnit: 'flights',
+    expiry: { kind: 'inactivity', months: 36 },
+    expiryNote: 'All Avios expire after 36 months with no earning or spending. Moving Avios to or from Aer Lingus or Finnair counts.',
+    period: { kind: 'anniversary' },
+    baseTier: 'Clásica',
+    rules: [
+      { from: '2025-04-01', tiers: [{ name: 'Plata', points: 3500, flights: 20, mode: 'or' }, { name: 'Oro', points: 7500, flights: 40, mode: 'or' }, { name: 'Platino', points: 20000, flights: 90, mode: 'or' }, { name: 'Platino Prime', points: 30000 }] },
+    ],
+    periodNote: 'Elite Points are 1 per euro spent (since April 2025), counted over your 12-month membership year; set its start month.',
+    checked: '2026-12-17', source: 'https://thepointsguy.com/news/iberia-plus-spend-based-elite-status',
+  },
   cathay: {
     name: 'Cathay', airline: 'Cathay Pacific', alliance: 'oneworld',
     unit: 'Asia Miles', statusUnit: 'Status Points', flightsUnit: 'flights',
@@ -137,13 +163,22 @@ export const PROGRAMS = {
 };
 
 export const PROGRAM_IDS = Object.keys(PROGRAMS);
-export const AVIOS = ['bac', 'aerclub', 'qrpc'];
+// Avios buckets. The user's BA account can't take part in transfers, so BA and Qatar Avios each
+// stand alone and Aer Lingus, Finnair and Iberia Avios are treated as one pool.
+export const AVIOS_BUCKETS = {
+  bac: { name: 'BA Avios', programs: ['bac'] },
+  qrpc: { name: 'Qatar Avios', programs: ['qrpc'] },
+  pool: { name: 'Avios pool (Aer Lingus + Finnair + Iberia)', programs: ['aerclub', 'finnair', 'iberia'] },
+};
+export const AVIOS = ['bac', 'qrpc', 'aerclub', 'finnair', 'iberia'];
 
 // Accepts a program id, its name, airline, or a common nickname.
 const ALIASES = {
   enrich: ['mh', 'malaysia', 'malaysia airlines', 'enrich'],
   aerclub: ['ei', 'aer lingus', 'aerlingus', 'aer club', 'aerclub'],
   qrpc: ['qr', 'qatar', 'privilege club', 'qrpc', 'qatar privilege club'],
+  finnair: ['ay', 'finnair', 'finnair plus', 'finnairplus'],
+  iberia: ['ib', 'iberia', 'iberia club', 'iberia plus', 'iberiaplus'],
   eurobonus: ['sk', 'sas', 'eurobonus', 'sas ebb', 'ebb', 'sas eurobonus'],
   mileageplus: ['ua', 'united', 'mileage plus', 'mileageplus', 'united mileageplus'],
   atmos: ['as', 'alaska', 'atmos', 'alaska atmos', 'hawaiian', 'mileage plan'],
@@ -462,7 +497,7 @@ export function expiringDays(s, on = today()) {
 export const fmt = (n) => (n == null ? '–' : Number(n).toLocaleString('en-GB'));
 
 export function totals(s) {
-  let avios = 0;
-  for (const id of AVIOS) avios += s.programs[id]?.balance || 0;
-  return { avios, programs: Object.keys(s.programs).length };
+  const buckets = {};
+  for (const [k, b] of Object.entries(AVIOS_BUCKETS)) buckets[k] = b.programs.reduce((t, id) => t + (s.programs[id]?.balance || 0), 0);
+  return { avios: Object.values(buckets).reduce((a, b) => a + b, 0), buckets, programs: Object.keys(s.programs).length };
 }

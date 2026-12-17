@@ -180,7 +180,7 @@ function renderOverview(main) {
 
   main.innerHTML = `
     <div class="tiles">
-      <div class="tile"><div class="label">Avios (BA + Aer Lingus + Qatar)</div><div class="hero">${fmt(t.avios)}</div><div class="sub">One currency: you can move them between the three</div></div>
+      <div class="tile"><div class="label">Avios pool (Aer Lingus + Finnair + Iberia)</div><div class="hero">${fmt(t.buckets.pool)}</div><div class="sub">BA ${fmt(t.buckets.bac)} · Qatar ${fmt(t.buckets.qrpc)} (kept separate)</div></div>
       <div class="tile"><div class="label">Next miles expiry</div><div class="hero ${nextExp ? `lv-${levelOf(nextExp.x.days)}` : ''}">${nextExp ? niceDate(nextExp.x.date) : '–'}</div><div class="sub">${nextExp ? `${esc(core.PROGRAMS[nextExp.id].name)} · ${fmt(nextExp.x.points)} ${esc(core.PROGRAMS[nextExp.id].unit)} · ${inDays(nextExp.x.days)}` : 'Nothing due'}</div></div>
       <div class="tile"><div class="label">Programs</div><div class="hero">${tracked.length}</div><div class="sub">${statuses} with elite status</div></div>
     </div>
@@ -290,11 +290,11 @@ function optionLine(q, ret) {
   const p = core.PROGRAMS[q.program];
   const cost = ret ? q.returnCost : q.cost;
   const ok = ret ? q.enoughReturn : q.enough;
-  const exp = core.milesExpiry(q.program, state.programs[q.program]);
+  const exp = (q.bucket === 'pool' ? awardsCore.POOL : [q.program]).map((id) => core.milesExpiry(id, state.programs[id])).filter((x) => x.date).sort((a, b) => a.days - b.days)[0] || {};
   const expiring = exp.date && exp.days <= 180 ? ` <span class="lv-amber small">uses miles expiring ${niceDate(exp.date)}</span>` : '';
-  const pooled = q.pooled ? ' <span class="muted small">(combine your Avios first)</span>' : '';
+  const pooled = q.bucket === 'pool' ? ` <span class="muted small">(Avios pool, book with ${esc(q.bookWith || p.name)}${q.pooled ? '; move Avios there first' : ''})</span>` : '';
   const via = q.via ? ` <span class="muted small">via ${esc(q.via)}</span>` : '';
-  return `<li class="${ok ? '' : 'short'}"><b>${esc(awardsCore.CABIN_NAME[q.cabin])}</b>: ${fmtPts(q.program, cost)} <span class="muted small">${esc(p.name)}${q.confidence === 'estimate' ? ', estimate' : ''}</span>${via}${pooled}${expiring}${ok ? '' : ` <span class="small lv-red">short ${fmt(ret ? q.returnCost - q.have : q.short)}</span>`}</li>`;
+  return `<li class="${ok ? '' : 'short'}"><b>${esc(awardsCore.CABIN_NAME[q.cabin])}</b>: ${fmtPts(q.program, cost)} <span class="muted small">${esc(q.bucket === 'pool' ? '' : q.bookWith ? `${p.name} → ${q.bookWith}` : p.name)}${q.confidence === 'estimate' ? ', estimate' : ''}</span>${via}${pooled}${expiring}${ok ? '' : ` <span class="small lv-red">short ${fmt(ret ? q.returnCost - q.have : q.short)}</span>`}</li>`;
 }
 
 function renderRedeem(main) {
