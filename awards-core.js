@@ -448,8 +448,8 @@ function coverage(milesState, needBy) {
   const rp = milesState.revpoints;
   const revTotal = rp ? Math.floor(rp.balance * (rp.rate || 1)) : 0;
   const rows = Object.entries(needBy).map(([bucket, need]) => {
-    const own = bucket === 'pool' ? POOL.reduce((t, id) => t + bal(id), 0) : bal(bucket);
-    return { bucket, need, own, revOk: ['bac', 'qrpc', 'pool'].includes(bucket) && revTotal > 0 };
+    const own = (bucket === 'pool' ? POOL.reduce((t, id) => t + bal(id), 0) : bal(bucket)) + converted(milesState, bucket);
+    return { bucket, need, own, revOk: ['bac', 'qrpc', 'pool', 'eurobonus'].includes(bucket) && revTotal > 0 };
   });
   let revTo = null;
   for (const r of rows) if (r.revOk && (!revTo || r.need - r.own > revTo.need - revTo.own)) revTo = r;
@@ -528,6 +528,7 @@ export function routeQuotes(awards, milesState, from, to, ap, net) {
       note: [o.swap, o.ps.length === 1 ? main.note : null].filter(Boolean).join('; ') || null,
       confidence: o.ps.some((p) => p.confidence === 'estimate') ? 'estimate' : main.confidence,
       have, own: split ? cv.own : s.own, pooled: !split && s.pooled && o.need > s.own,
+      convUsed: !split && s.conv ? Math.max(0, Math.min(s.conv, o.need - s.own)) : 0,
       rev: cv.rev, bucketOwn: split ? cv.own : s.bucketOwn, revAvail: split ? cv.rev : s.rev,
       baseEnough: coverage(milesState, Object.fromEntries(Object.keys(o.needBy).map((b) => [b, o.ps.filter((p) => p.bucket === b).reduce((t, p) => t + p.cost, 0)]))).short === 0,
       enough: cv.short === 0, enoughReturn: coverage(milesState, Object.fromEntries(Object.entries(o.needBy).map(([b, v]) => [b, v * 2]))).short === 0,
@@ -567,15 +568,23 @@ export function routeQuotes(awards, milesState, from, to, ap, net) {
   return keep.sort((a, b) => CABINS.indexOf(a.cabin) - CABINS.indexOf(b.cabin) || a.ratio - b.ratio || a.need - b.need);
 }
 
+// Points other programmes can convert into this one (Scandic Friends: 2 points = 1 EuroBonus point).
+// Counted as the programme's own, since the move is free and takes minutes.
+const CONVERTS = { eurobonus: [{ from: 'scandic', rate: 0.5 }] };
+export function converted(milesState, program) {
+  return (CONVERTS[program] || []).reduce((t, c) => t + Math.floor((milesState.programs[c.from]?.balance || 0) * c.rate), 0);
+}
+
 // What the user can spend on a chart: its program's balance, or the whole pool for the Aer Lingus /
 // Finnair / Iberia Avios pool.
 export function spendable(milesState, program) {
   const bal = (id) => milesState.programs[id]?.balance || 0;
   const rp = milesState.revpoints;
-  // RevPoints can top up BA, Qatar or the Aer Lingus / Finnair / Iberia pool (one at a time).
-  const rev = rp && ['bac', 'qrpc', ...POOL].includes(program) ? Math.floor(rp.balance * (rp.rate || 1)) : 0;
-  const own = POOL.includes(program) ? POOL.reduce((t, id) => t + bal(id), 0) : bal(program);
-  return { points: own + rev, own: bal(program), bucketOwn: own, rev, pooled: POOL.includes(program) && own > bal(program) };
+  // RevPoints can top up BA, Qatar, the Aer Lingus / Finnair / Iberia pool or EuroBonus (1:1, one at a time).
+  const rev = rp && ['bac', 'qrpc', 'eurobonus', ...POOL].includes(program) ? Math.floor(rp.balance * (rp.rate || 1)) : 0;
+  const conv = converted(milesState, program);
+  const own = (POOL.includes(program) ? POOL.reduce((t, id) => t + bal(id), 0) : bal(program)) + conv;
+  return { points: own + rev, own: bal(program), bucketOwn: own, rev, conv, pooled: POOL.includes(program) && own - conv > bal(program) };
 }
 
 // Redemption options between two airports. With route networks: real routings, priced leg by leg

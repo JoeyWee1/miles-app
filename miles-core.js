@@ -165,7 +165,30 @@ export const PROGRAMS = {
     periodNote: 'From 2027, Status Points are earned per calendar year and no longer reset when you move up a tier.',
     checked: '2026-12-17', source: 'https://www.cathaypacific.com/cx/en_AU/faqs/cathay-membership-programme/programme-updates-in-2027/status-qualifications/how-do-i-qualify-for-a-higher-membership-status-starting-in-2027.html',
   },
+  scandic: {
+    name: 'Scandic Friends', airline: 'Scandic Hotels', alliance: '', hotel: true,
+    unit: 'Scandic points', statusUnit: 'points this membership year', flightsUnit: 'nights',
+    expiry: { kind: 'fixed', months: 36 },
+    expiryNote: 'Points expire 3 years after the month they were earned. Points moved from EuroBonus last 12 months at most.',
+    period: { kind: 'anniversary' },
+    periodNote: 'Levels count points earned in your membership year, which starts on the date you joined.',
+    baseTier: 'New Friend',
+    rules: [
+      { from: '2025-01-01', tiers: [{ name: 'Good Friend', points: 5000 }, { name: 'Close Friend', points: 10000 }, { name: 'Dear Friend', points: 25000 }, { name: 'Loyal Friend', points: 100000 }, { name: 'True Friend', points: 250000 }, { name: 'Best Friend', points: 400000 }] },
+    ],
+    // 2 Scandic Friends points = 1 EuroBonus point (and back), free, in minutes, once the accounts are linked.
+    transfers: [{ to: 'eurobonus', rate: 0.5, note: '2 Scandic points = 1 EuroBonus point, free, in minutes (accounts linked). Moved points expire within 12 months.', source: 'https://www.scandichotels.com/en/scandic-friends/partners/sas-eurobonus' }],
+    checked: '2026-12-17', source: 'https://magnify.club/guides/scandic-friends-guide/',
+  },
 };
+
+// Points one programme can move into another (Scandic Friends -> EuroBonus), by target programme.
+export const TRANSFERS_IN = {};
+for (const [id, p] of Object.entries(PROGRAMS)) for (const t of p.transfers || []) (TRANSFERS_IN[t.to] ||= []).push({ from: id, ...t });
+// How many target points the balances of other programmes convert into.
+export function convertible(s, to) {
+  return (TRANSFERS_IN[to] || []).map((t) => ({ from: t.from, rate: t.rate, points: Math.floor((s.programs[t.from]?.balance || 0) * t.rate) })).filter((x) => x.points > 0);
+}
 
 export const PROGRAM_IDS = Object.keys(PROGRAMS);
 // Avios buckets. The user's BA account can't take part in transfers, so BA and Qatar Avios each
@@ -189,6 +212,7 @@ const ALIASES = {
   atmos: ['as', 'alaska', 'atmos', 'alaska atmos', 'hawaiian', 'mileage plan'],
   bac: ['ba', 'british airways', 'bac', 'executive club', 'ba club', 'british airways club', 'avios'],
   cathay: ['cx', 'cathay', 'cathay pacific', 'asia miles', 'marco polo'],
+  scandic: ['scandic', 'scandic friends', 'scandic hotels'],
 };
 export function findProgram(q) {
   const k = String(q || '').trim().toLowerCase();
@@ -237,7 +261,7 @@ export function emptyState() { return { version: VERSION, location: null, revpoi
 // Revolut RevPoints: kept as their own balance, shown as "+ N RevPoints converted" on the programs
 // they can move to. Revolut lists BA, Iberia, Aer Lingus, Vueling, Qatar and Finnair among its
 // airline partners; rate is Avios per RevPoint (1 unless the user sets another).
-export const REVPOINTS_TARGETS = ['bac', 'qrpc', 'aerclub', 'finnair', 'iberia'];
+export const REVPOINTS_TARGETS = ['bac', 'qrpc', 'aerclub', 'finnair', 'iberia', 'eurobonus'];
 
 export function emptyRecord() {
   return { member: '', balance: null, balanceAsOf: '', lastActivity: '', tier: '', tierExpires: '', points: null, flights: null, pointsAsOf: '', periodStartMonth: null, batches: [], note: '', history: [], overrides: null, card: false, expiring: [] };
@@ -415,7 +439,7 @@ export function describeOp(o) {
 
 // What each programme's points are valued in: pence per Avios, US cents per mile, MYR sen per point.
 export const CURRENCY_MINOR = { GBP: 'p', USD: '¢', MYR: 'sen', EUR: 'c', HKD: 'HK¢', SGD: 'S¢', AUD: 'A¢' };
-export const VALUE_CURRENCY = { bac: 'GBP', qrpc: 'GBP', aerclub: 'GBP', finnair: 'GBP', iberia: 'GBP', mileageplus: 'USD', atmos: 'USD', enrich: 'MYR', cathay: 'USD', eurobonus: 'EUR' };
+export const VALUE_CURRENCY = { bac: 'GBP', qrpc: 'GBP', aerclub: 'GBP', finnair: 'GBP', iberia: 'GBP', mileageplus: 'USD', atmos: 'USD', enrich: 'MYR', cathay: 'USD', eurobonus: 'EUR', scandic: 'EUR' };
 export const valueCurrency = (id) => VALUE_CURRENCY[id] || 'USD';
 export const minorUnit = (cur) => CURRENCY_MINOR[cur] || `${cur} cents`;
 

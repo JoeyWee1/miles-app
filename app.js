@@ -194,7 +194,7 @@ function renderOverview(main) {
   main.innerHTML = `
     <div class="tiles">
       <div class="tile"><div class="label">Avios pool (Aer Lingus + Finnair + Iberia)</div><div class="hero">${fmt(t.buckets.pool)}</div><div class="sub">${t.revConverted ? `+ ${fmt(t.revConverted)} RevPoints converted · ` : ''}BA ${fmt(t.buckets.bac)} · Qatar ${fmt(t.buckets.qrpc)} (kept separate)</div></div>
-      <div class="tile"><div class="label">Revolut RevPoints</div><div class="hero">${state.revpoints ? fmt(state.revpoints.balance) : '–'}</div><div class="sub">${state.revpoints ? `as of ${niceDate(state.revpoints.asOf)} · 1 RevPoint = ${state.revpoints.rate} Avios · can go to BA, Qatar or the pool` : 'Not set'} <button class="link" data-action="revpoints">Update</button></div></div>
+      <div class="tile"><div class="label">Revolut RevPoints</div><div class="hero">${state.revpoints ? fmt(state.revpoints.balance) : '–'}</div><div class="sub">${state.revpoints ? `as of ${niceDate(state.revpoints.asOf)} · 1 RevPoint = ${state.revpoints.rate} Avios or EuroBonus point · can go to BA, Qatar, the Avios pool or EuroBonus` : 'Not set'} <button class="link" data-action="revpoints">Update</button></div></div>
       <div class="tile"><div class="label">Next miles expiry</div><div class="hero ${nextExp ? `lv-${levelOf(nextExp.x.days)}` : ''}">${nextExp ? niceDate(nextExp.x.date) : '–'}</div><div class="sub">${nextExp ? `${esc(core.PROGRAMS[nextExp.id].name)} · ${fmt(nextExp.x.points)} ${esc(core.PROGRAMS[nextExp.id].unit)} · ${inDays(nextExp.x.days)}` : 'Nothing due'}</div></div>
       <div class="tile"><div class="label">Programs</div><div class="hero">${tracked.length}</div><div class="sub">${statuses} with elite status</div></div>
     </div>
@@ -233,6 +233,8 @@ function programCard(id, on) {
     <div class="row between"><div><div class="pname">${esc(p.name)}</div><div class="muted small">${esc(p.airline)}${p.alliance ? ` · ${esc(p.alliance)}` : ''}${r.member ? ` · #${esc(r.member)}` : ''}</div></div>
       <span class="tierbadge tier-${esc(tier.toLowerCase().replace(/[^a-z]+/g, '-'))}">${esc(tier)}</span></div>
     <div class="hero">${fmt(r.balance)} <span class="unit">${esc(p.unit)}</span></div>
+    ${core.convertible(state, id).map((c) => `<div class="small muted">+ ${fmt(c.points)} from ${esc(core.PROGRAMS[c.from].name)} (${fmt(state.programs[c.from].balance)} points, ${1 / c.rate}:1)</div>`).join('')}
+    ${p.transfers ? p.transfers.map((t) => `<div class="small muted">= ${fmt(Math.floor((r.balance || 0) * t.rate))} ${esc(core.PROGRAMS[t.to].unit)} if moved to ${esc(core.PROGRAMS[t.to].name)}</div>`).join('') : ''}
     ${state.revpoints && core.REVPOINTS_TARGETS.includes(id) ? `<div class="small muted">+ ${fmt(Math.floor(state.revpoints.balance * (state.revpoints.rate || 1)))} RevPoints converted</div>` : ''}
     <div class="sub">${r.balanceAsOf ? `as of ${niceDate(r.balanceAsOf)}` : 'Balance not set'}${tierEnd ? ` · ${esc(tier)} ${tierEnd}` : ''}</div>
     <p class="small">${exp}</p>
@@ -324,11 +326,12 @@ function optionLine(q, ret) {
   const special = q.note && /adds no|^fly |, then /.test(q.note);
   const via = q.legs ? routeLine(q) : special ? ` <span class="muted small">${esc(q.note)}</span>` : q.via ? ` <span class="muted small">via ${esc(q.via)}</span>` : '';
   const revNeed = Math.max(0, Math.min(q.revAvail || 0, need - (q.bucketOwn || 0)));
+  const conv = q.convUsed ? ` <span class="small">uses ${fmt(q.convUsed * 2)} Scandic points (move to EuroBonus first)</span>` : '';
   const rev = ok && revNeed ? ` <span class="small">uses ${fmt(Math.ceil(revNeed / (state.revpoints?.rate || 1)))} RevPoints</span>` : '';
   const price = buf ? splitText(q.have, cost, buf, q.split ? null : q.program) : q.split ? `${fmt(cost)} points` : fmtPts(q.program, cost);
   const who = q.split ? 'two programmes' : q.bucket === 'pool' ? '' : q.bookWith ? `${p.name} → ${q.bookWith}` : p.name;
   const short = ret ? Math.max(0, need - q.have) : q.short ?? need - q.have;
-  return `<li class="${ok ? '' : 'short'}"><b>${esc(awardsCore.CABIN_NAME[q.cabin])}</b>: ${price}${dynLink(q)} <span class="muted small">${esc(who)}${q.confidence === 'estimate' ? ', estimate' : ''}</span>${via}${q.split ? '' : pooled}${rev}${expiring}${ok ? '' : ` <span class="small lv-red">short ${fmt(short)}</span>`}</li>`;
+  return `<li class="${ok ? '' : 'short'}"><b>${esc(awardsCore.CABIN_NAME[q.cabin])}</b>: ${price}${dynLink(q)} <span class="muted small">${esc(who)}${q.confidence === 'estimate' ? ', estimate' : ''}</span>${via}${q.split ? '' : pooled}${conv}${rev}${expiring}${ok ? '' : ` <span class="small lv-red">short ${fmt(short)}</span>`}</li>`;
 }
 
 // The routing: "OSL–LHR BA · LHR–IAD BA/UA", and for a booking in two awards, what each one costs.
