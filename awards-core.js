@@ -168,8 +168,8 @@ export function quote(chart, from, to, ap, byId = {}) {
   }
   if (chart.type === 'pairZones') {
     // Prices by which groups the two ends are in (SAS: domestic, within Nordic+, Nordic+ to Europe...).
-    // groups: { name: { countries, regions } }; rules (first match wins): { a, b, sameCountry, prices }.
-    const inG = (ap1, g) => { const d = chart.groups[g]; return !!d && ((d.countries || []).includes(ap1.country) || (d.regions || []).includes(regionOf(ap1)) || (d.broad || []).includes(broad(regionOf(ap1)))); };
+    // groups: { name: { airports, countries, regions, broad, except (airports), exceptCountries } }; rules (first match wins): { a, b, sameCountry, prices }.
+    const inG = (ap1, g) => { const d = chart.groups[g]; return !!d && !(d.except || []).includes(ap1.iata) && !(d.exceptCountries || []).includes(ap1.country) && ((d.airports || []).includes(ap1.iata) || (d.countries || []).includes(ap1.country) || (d.regions || []).includes(regionOf(ap1)) || (d.broad || []).includes(broad(regionOf(ap1)))); };
     const r = chart.rules.find((x) => (!x.sameCountry || from.country === to.country) && ((inG(from, x.a) && inG(to, x.b)) || (inG(from, x.b) && inG(to, x.a))));
     return r ? { prices: prices(r), distance: direct, via: null, note: r.name || null } : null;
   }
@@ -371,6 +371,14 @@ function priceAward0(chart, pts, legs, ap, byId, net) {
   if (chart.onePartner) {
     airline = flown.reduce((acc, l) => acc.filter((c) => l.includes(c)));
     if (!airline.length) return null;
+  }
+  if (chart.withOwn) {
+    // Own airline plus exactly one partner (Enrich: Malaysia Airlines + one partner table).
+    const other = flown.filter((l) => !l.includes(chart.withOwn));
+    if (!other.length || other.length === flown.length) return null;
+    const partner = other.reduce((acc, l) => acc.filter((c) => l.includes(c)));
+    if (!partner.length) return null;
+    airline = [chart.withOwn, partner[0]];
   }
   const from = pts[0], to = pts[pts.length - 1], mids = pts.slice(1, -1);
   if (!fits(chart, from, to)) return null;
