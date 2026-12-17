@@ -1,0 +1,449 @@
+// Airline miles tracker: program rules, the data model (miles.json) and every calculation.
+// Shared by the dashboard (miles-app/miles-core.js) and the CLI (miles-data/tools/miles-core.mjs).
+// Keep both copies identical.
+//
+// Rules were checked against each program's own pages and the main points blogs in December 2026.
+// Airlines change them often: each program has a `checked` date and `source` link, and every
+// threshold can be overridden per program in the data (see `overrides`).
+
+export const VERSION = 1;
+
+// ---------- program rules ----------
+//
+// expiry.kind:
+//   none        miles never expire
+//   inactivity  the whole balance expires `months` after the last earn or spend
+//   fixed       each batch expires `months` after the month it was earned (end of that month);
+//               activity does not extend it
+//   yearEnd     each batch expires on 31 December, `years` after the year it was earned
+// period.kind (status qualification window):
+//   calendar    1 Jan to 31 Dec
+//   fiscal      starts on 1 <startMonth> every year
+//   anniversary starts on the 1st of the member's own month (set per program)
+//   rolling     the last 12 months, up to the tier expiry date
+// tier requirement: { points, flights, mode: 'and' | 'or', alt }  alt = points alone that also qualify
+
+export const PROGRAMS = {
+  enrich: {
+    name: 'Enrich', airline: 'Malaysia Airlines', alliance: 'oneworld',
+    unit: 'Enrich Points', statusUnit: 'Elite Points', flightsUnit: 'flights',
+    expiry: { kind: 'fixed', months: 36 },
+    expiryNote: 'Each batch lasts 3 years, to the end of the month it was earned. Earning more does not extend it; you can pay to extend up to 3 months before expiry.',
+    period: { kind: 'calendar' },
+    baseTier: 'Blue',
+    rules: [
+      { from: '2026-01-01', tiers: [{ name: 'Silver', points: 30 }, { name: 'Gold', points: 60 }, { name: 'Platinum', points: 100 }] },
+      { from: '2027-01-01', tiers: [{ name: 'Silver', points: 35 }, { name: 'Gold', points: 70 }, { name: 'Platinum', points: 140 }] },
+    ],
+    checked: '2026-12-17', source: 'https://enrich.malaysiaairlines.com/enrich/news/enrich-2026/new-updates.html',
+  },
+  aerclub: {
+    name: 'AerClub', airline: 'Aer Lingus', alliance: '',
+    unit: 'Avios', statusUnit: 'Tier Credits', flightsUnit: 'Aer Lingus flights',
+    expiry: { kind: 'inactivity', months: 36 },
+    expiryNote: 'All Avios expire after 36 months with no earning, spending, buying or transferring. Moving a few Avios to or from BA or Qatar counts.',
+    period: { kind: 'fiscal', startMonth: 4 },
+    baseTier: 'Green',
+    rules: [
+      { from: '2025-04-01', tiers: [{ name: 'Silver', points: 300, flights: 2, mode: 'and' }, { name: 'Platinum', points: 600, flights: 4, mode: 'and' }, { name: 'Concierge', points: 1050, flights: 6, mode: 'and' }] },
+    ],
+    checked: '2026-12-17', source: 'https://www.aerlingus.com/localized/en/modals/aerclub-terms-and-conditions.html',
+  },
+  qrpc: {
+    name: 'Privilege Club', airline: 'Qatar Airways', alliance: 'oneworld',
+    unit: 'Avios', statusUnit: 'Qpoints', flightsUnit: 'flights',
+    expiry: { kind: 'inactivity', months: 36 },
+    expiryNote: 'All Avios expire 36 months after your last earn or spend. Qpoints each last 12 months.',
+    period: { kind: 'rolling', months: 12 },
+    baseTier: 'Burgundy',
+    rules: [
+      { from: '2024-01-01', tiers: [{ name: 'Silver', points: 135 }, { name: 'Gold', points: 270 }, { name: 'Platinum', points: 540 }] },
+    ],
+    periodNote: 'Counted over the 12 months before your tier expiry (or double the Qpoints over 24 months, whichever is lower).',
+    checked: '2026-12-17', source: 'https://www.qatarairways.com/en/Privilege-Club/supporting-your-membership.html',
+  },
+  eurobonus: {
+    name: 'EuroBonus', airline: 'SAS', alliance: 'SkyTeam',
+    unit: 'points', statusUnit: 'Level points', flightsUnit: 'qualifying flights',
+    expiry: { kind: 'yearEnd', years: 4 },
+    expiryNote: 'Points last 4 to 5 years: each year\'s points expire at the end of the 4th year after. Diamond members\' points do not expire.',
+    noExpiryTiers: ['Diamond', 'Pandion'],
+    period: { kind: 'anniversary' },
+    baseTier: 'Member',
+    rules: [
+      { from: '2025-10-01', tiers: [{ name: 'Silver', points: 20000, flights: 10, mode: 'or' }, { name: 'Gold', points: 45000, flights: 45, mode: 'or' }, { name: 'Diamond', points: 90000, flights: 90, mode: 'or' }] },
+    ],
+    periodNote: '12 months from your join month, then a 3-month grace period before a downgrade.',
+    checked: '2026-12-17', source: 'https://www.flysas.com/se-en/eurobonus/points/',
+  },
+  mileageplus: {
+    name: 'MileagePlus', airline: 'United', alliance: 'Star Alliance',
+    unit: 'miles', statusUnit: 'PQP', flightsUnit: 'PQF',
+    expiry: { kind: 'none' },
+    expiryNote: 'United miles do not expire.',
+    period: { kind: 'calendar' },
+    baseTier: 'Member',
+    rules: [
+      { from: '2025-01-01', tiers: [
+        { name: 'Premier Silver', points: 5000, flights: 15, mode: 'and', alt: 6000 },
+        { name: 'Premier Gold', points: 10000, flights: 30, mode: 'and', alt: 12000 },
+        { name: 'Premier Platinum', points: 15000, flights: 45, mode: 'and', alt: 18000 },
+        { name: 'Premier 1K', points: 22000, flights: 60, mode: 'and', alt: 28000 },
+      ] },
+    ],
+    periodNote: 'Calendar year. Qualifying on PQP alone also needs at least 4 United flights.',
+    checked: '2026-12-17', source: 'https://www.united.com/en/us/fly/mileageplus/premier.html',
+  },
+  atmos: {
+    name: 'Atmos Rewards', airline: 'Alaska / Hawaiian', alliance: 'oneworld',
+    unit: 'points', statusUnit: 'status points', flightsUnit: 'flights',
+    expiry: { kind: 'none' },
+    expiryNote: 'Atmos points do not expire.',
+    period: { kind: 'calendar' },
+    baseTier: 'Member',
+    rules: [
+      { from: '2026-01-01', tiers: [{ name: 'Silver', points: 20000 }, { name: 'Gold', points: 40000 }, { name: 'Platinum', points: 80000 }, { name: 'Titanium', points: 135000 }] },
+    ],
+    checked: '2026-12-17', source: 'https://news.alaskaair.com/loyalty/atmos-rewards-2026/',
+  },
+  bac: {
+    name: 'British Airways Club', airline: 'British Airways', alliance: 'oneworld',
+    unit: 'Avios', statusUnit: 'Tier Points', flightsUnit: 'flights',
+    expiry: { kind: 'inactivity', months: 36 },
+    expiryNote: 'All Avios expire after 36 months with no earning or spending. Any small Avios activity (or a transfer to/from Aer Lingus or Qatar) resets the clock.',
+    period: { kind: 'fiscal', startMonth: 4 },
+    baseTier: 'Blue',
+    rules: [
+      { from: '2025-04-01', tiers: [{ name: 'Bronze', points: 3500 }, { name: 'Silver', points: 7500 }, { name: 'Gold', points: 20000 }] },
+      { from: '2027-04-01', tiers: [{ name: 'Bronze', points: 3500 }, { name: 'Silver', points: 8000 }, { name: 'Gold', points: 21000 }] },
+    ],
+    periodNote: 'Tier Points are collected 1 April to 31 March and reset after.',
+    checked: '2026-12-17', source: 'https://britishairways.com/content/the-british-airways-club/about-tier-points',
+  },
+  cathay: {
+    name: 'Cathay', airline: 'Cathay Pacific', alliance: 'oneworld',
+    unit: 'Asia Miles', statusUnit: 'Status Points', flightsUnit: 'flights',
+    expiry: { kind: 'inactivity', months: 18 },
+    expiryNote: 'Asia Miles stay valid as long as you earn or redeem at least once every 18 months.',
+    period: { kind: 'calendar' },
+    baseTier: 'Green',
+    rules: [
+      { from: '2026-01-01', tiers: [{ name: 'Silver', points: 300 }, { name: 'Gold', points: 600 }, { name: 'Diamond', points: 1200 }] },
+      { from: '2027-01-01', tiers: [{ name: 'Silver', points: 300 }, { name: 'Gold', points: 600 }, { name: 'Diamond', points: 1200 }, { name: 'Diamond Exec', points: 2400 }] },
+    ],
+    periodNote: 'From 2027, Status Points are earned per calendar year and no longer reset when you move up a tier.',
+    checked: '2026-12-17', source: 'https://www.cathaypacific.com/cx/en_AU/faqs/cathay-membership-programme/programme-updates-in-2027/status-qualifications/how-do-i-qualify-for-a-higher-membership-status-starting-in-2027.html',
+  },
+};
+
+export const PROGRAM_IDS = Object.keys(PROGRAMS);
+export const AVIOS = ['bac', 'aerclub', 'qrpc'];
+
+// Accepts a program id, its name, airline, or a common nickname.
+const ALIASES = {
+  enrich: ['mh', 'malaysia', 'malaysia airlines', 'enrich'],
+  aerclub: ['ei', 'aer lingus', 'aerlingus', 'aer club', 'aerclub'],
+  qrpc: ['qr', 'qatar', 'privilege club', 'qrpc', 'qatar privilege club'],
+  eurobonus: ['sk', 'sas', 'eurobonus', 'sas ebb', 'ebb', 'sas eurobonus'],
+  mileageplus: ['ua', 'united', 'mileage plus', 'mileageplus', 'united mileageplus'],
+  atmos: ['as', 'alaska', 'atmos', 'alaska atmos', 'hawaiian', 'mileage plan'],
+  bac: ['ba', 'british airways', 'bac', 'executive club', 'ba club', 'british airways club', 'avios'],
+  cathay: ['cx', 'cathay', 'cathay pacific', 'asia miles', 'marco polo'],
+};
+export function findProgram(q) {
+  const k = String(q || '').trim().toLowerCase();
+  if (PROGRAMS[k]) return k;
+  for (const [id, names] of Object.entries(ALIASES)) if (names.includes(k)) return id;
+  for (const [id, names] of Object.entries(ALIASES)) if (names.some((n) => n.length > 2 && (n.includes(k) || k.includes(n)))) return id;
+  return null;
+}
+
+// ---------- dates (plain YYYY-MM-DD strings, UTC) ----------
+
+const pad = (n) => String(n).padStart(2, '0');
+export const iso = (d) => `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
+export const today = () => iso(new Date());
+export function parseDate(s) {
+  if (!s) return null;
+  const m = String(s).match(/^(\d{4})-(\d{1,2})(?:-(\d{1,2}))?$/);
+  if (!m) return null;
+  return new Date(Date.UTC(+m[1], +m[2] - 1, m[3] ? +m[3] : 1));
+}
+export function validDate(s, { month = false } = {}) {
+  if (s === '' || s == null) return true;
+  return month ? /^\d{4}-\d{2}(-\d{2})?$/.test(s) && !!parseDate(s) : /^\d{4}-\d{2}-\d{2}$/.test(s) && !!parseDate(s);
+}
+export function addMonths(s, n) {
+  const d = parseDate(s);
+  const day = d.getUTCDate();
+  const t = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + n, 1));
+  const last = new Date(Date.UTC(t.getUTCFullYear(), t.getUTCMonth() + 1, 0)).getUTCDate();
+  t.setUTCDate(Math.min(day, last));
+  return iso(t);
+}
+export const endOfMonth = (s) => { const d = parseDate(s); return iso(new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0))); };
+export const daysBetween = (a, b) => Math.round((parseDate(b) - parseDate(a)) / 86400000);
+const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+export function niceDate(s) {
+  const d = parseDate(s);
+  return d ? `${d.getUTCDate()} ${MON[d.getUTCMonth()]} ${d.getUTCFullYear()}` : '';
+}
+const addDays = (s, n) => iso(new Date(parseDate(s).getTime() + n * 86400000));
+
+// ---------- data ----------
+
+export function emptyState() { return { version: VERSION, programs: {} }; }
+
+export function emptyRecord() {
+  return { member: '', balance: null, balanceAsOf: '', lastActivity: '', tier: '', tierExpires: '', points: null, flights: null, pointsAsOf: '', periodStartMonth: null, batches: [], note: '', history: [], overrides: null };
+}
+
+export function stateFromFiles(files) {
+  const s = emptyState();
+  if (files && files['miles.json']) {
+    const j = JSON.parse(files['miles.json']);
+    for (const [id, r] of Object.entries(j.programs || {})) s.programs[id] = Object.assign(emptyRecord(), r);
+  }
+  return s;
+}
+
+export function filesFromState(s) {
+  const programs = {};
+  for (const id of Object.keys(s.programs).sort((a, b) => PROGRAM_IDS.indexOf(a) - PROGRAM_IDS.indexOf(b))) {
+    const r = s.programs[id];
+    const out = {};
+    for (const [k, v] of Object.entries(r)) {
+      if (v === '' || v == null || (Array.isArray(v) && !v.length)) continue;
+      out[k] = v;
+    }
+    programs[id] = out;
+  }
+  return { 'miles.json': `${JSON.stringify({ version: VERSION, programs }, null, 2)}\n` };
+}
+
+export function changedFiles(before, after) {
+  const out = {};
+  for (const [k, v] of Object.entries(after)) if (before[k] !== v) out[k] = v;
+  return out;
+}
+
+export const cloneState = (s) => JSON.parse(JSON.stringify(s));
+
+// ---------- changes (ops) ----------
+// { op: 'update', program, set: { field: value }, at: 'YYYY-MM-DD' }
+//   Fields: member, balance, balanceAsOf, lastActivity, tier, tierExpires, points, flights,
+//   pointsAsOf, periodStartMonth, batches, note, overrides. Setting balance also logs it in history.
+// { op: 'remove', program }
+
+const FIELDS = ['member', 'balance', 'balanceAsOf', 'lastActivity', 'tier', 'tierExpires', 'points', 'flights', 'pointsAsOf', 'periodStartMonth', 'batches', 'note', 'overrides'];
+
+function fail(msg) { throw Object.assign(new Error(msg), { validation: true }); }
+function num(v, label, { int = true } = {}) {
+  if (v === '' || v == null) return null;
+  const n = Number(String(v).replace(/[,\s]/g, ''));
+  if (!Number.isFinite(n) || n < 0 || (int && !Number.isInteger(n))) fail(`${label} must be a whole number of 0 or more`);
+  return n;
+}
+
+export function tierNames(id) {
+  const p = PROGRAMS[id];
+  const names = new Set([p.baseTier]);
+  for (const r of p.rules) for (const t of r.tiers) names.add(t.name);
+  if (id === 'eurobonus') names.add('Pandion');
+  if (id === 'cathay') names.add('Diamond Plus');
+  return [...names];
+}
+
+export function applyOp(s, o) {
+  const id = o.program;
+  if (!PROGRAMS[id]) fail(`unknown program "${id}"`);
+  if (o.op === 'remove') { delete s.programs[id]; return null; }
+  if (o.op !== 'update') fail(`unknown change "${o.op}"`);
+  const r = s.programs[id] || (s.programs[id] = emptyRecord());
+  const set = o.set || {};
+  for (const [k, v] of Object.entries(set)) {
+    if (!FIELDS.includes(k)) fail(`unknown field "${k}"`);
+    if (['balance', 'points', 'flights'].includes(k)) r[k] = num(v, k);
+    else if (k === 'periodStartMonth') {
+      const m = num(v, 'start month');
+      if (m != null && (m < 1 || m > 12)) fail('start month must be 1 to 12');
+      r[k] = m;
+    } else if (['balanceAsOf', 'lastActivity', 'tierExpires', 'pointsAsOf'].includes(k)) {
+      if (!validDate(v)) fail(`${k} must be a date like 2026-12-17`);
+      r[k] = v || '';
+    } else if (k === 'tier') {
+      if (v && !tierNames(id).some((t) => t.toLowerCase() === String(v).toLowerCase())) fail(`${PROGRAMS[id].name} tiers are ${tierNames(id).join(', ')}`);
+      r[k] = v ? tierNames(id).find((t) => t.toLowerCase() === String(v).toLowerCase()) : '';
+    } else if (k === 'batches') {
+      if (!Array.isArray(v)) fail('batches must be a list');
+      r.batches = v.map((b) => {
+        if (!validDate(b.earned, { month: true }) || !b.earned) fail('each batch needs the month it was earned, like 2025-03');
+        const out = { earned: b.earned.slice(0, 7), points: num(b.points, 'batch points') ?? 0 };
+        if (b.expires) { if (!validDate(b.expires)) fail('batch expiry must be a date like 2028-03-31'); out.expires = b.expires; }
+        return out;
+      }).sort((a, b) => a.earned.localeCompare(b.earned));
+    } else if (k === 'overrides') r.overrides = v && Object.keys(v).length ? v : null;
+    else r[k] = v == null ? '' : String(v).trim();
+  }
+  const at = o.at || today();
+  if ('balance' in set && r.balance != null) {
+    if (!('balanceAsOf' in set)) r.balanceAsOf = at;
+    const day = r.balanceAsOf || at;
+    r.history = (r.history || []).filter((h) => h.date !== day);
+    r.history.push({ date: day, balance: r.balance });
+    r.history.sort((a, b) => a.date.localeCompare(b.date));
+    if (r.history.length > 200) r.history = r.history.slice(-200);
+  }
+  if (('points' in set || 'flights' in set) && !('pointsAsOf' in set)) r.pointsAsOf = at;
+  return r;
+}
+
+export function describeOp(o) {
+  const p = PROGRAMS[o.program];
+  const name = p ? p.name : o.program;
+  if (o.op === 'remove') return `Remove ${name}`;
+  const set = o.set || {};
+  const bits = [];
+  if (set.balance != null && set.balance !== '') bits.push(`balance ${Number(set.balance).toLocaleString('en-GB')}`);
+  if (set.tier) bits.push(set.tier);
+  if (set.points != null && set.points !== '') bits.push(`${set.points} ${p ? p.statusUnit : 'status points'}`);
+  if (set.lastActivity) bits.push(`activity ${set.lastActivity}`);
+  if (set.batches) bits.push('expiry batches');
+  return `Update ${name}${bits.length ? `: ${bits.join(', ')}` : ''}`;
+}
+
+// ---------- calculations ----------
+
+// The qualification window that contains `on`.
+export function periodFor(id, r, on = today()) {
+  const p = PROGRAMS[id];
+  const d = parseDate(on);
+  const y = d.getUTCFullYear();
+  const kind = (r && r.overrides && r.overrides.periodKind) || p.period.kind;
+  if (kind === 'rolling') {
+    const end = r && r.tierExpires && r.tierExpires >= on ? r.tierExpires : addDays(addMonths(on, 12), -1);
+    return { start: addDays(addMonths(end, -12), 1), end, rolling: true };
+  }
+  let startMonth = 1;
+  if (kind === 'fiscal') startMonth = p.period.startMonth;
+  if (kind === 'anniversary') startMonth = (r && r.periodStartMonth) || 1;
+  let start = `${y}-${pad(startMonth)}-01`;
+  if (start > on) start = `${y - 1}-${pad(startMonth)}-01`;
+  const end = addDays(addMonths(start, 12), -1);
+  return { start, end, needsMonth: kind === 'anniversary' && !(r && r.periodStartMonth) };
+}
+
+export function tiersFor(id, r, on = today()) {
+  const p = PROGRAMS[id];
+  const { start } = periodFor(id, r, on);
+  let rule = p.rules[0];
+  for (const x of p.rules) if (x.from <= start || x.from <= on && p.period.kind === 'rolling') rule = x;
+  const ov = r && r.overrides && r.overrides.tiers;
+  return ov && ov.length ? ov : rule.tiers;
+}
+
+export function meets(t, points, flights) {
+  const P = points || 0, F = flights || 0;
+  if (t.alt && P >= t.alt) return true;
+  if (!t.flights) return P >= t.points;
+  return t.mode === 'or' ? P >= t.points || F >= t.flights : P >= t.points && F >= t.flights;
+}
+
+// Where the member stands this qualification period.
+export function statusProgress(id, r, on = today()) {
+  const p = PROGRAMS[id];
+  const tiers = tiersFor(id, r, on);
+  const period = periodFor(id, r, on);
+  const points = r?.points || 0, flights = r?.flights || 0;
+  // Points entered in an earlier period don't count for this one.
+  const stale = r?.pointsAsOf && r.pointsAsOf < period.start && !period.rolling;
+  const P = stale ? 0 : points, F = stale ? 0 : flights;
+  let earned = p.baseTier;
+  for (const t of tiers) if (meets(t, P, F)) earned = t.name;
+  const current = r?.tier || p.baseTier;
+  const ci = tiers.findIndex((t) => t.name === current);
+  const keep = ci >= 0 ? tiers[ci] : null;
+  const next = tiers.find((t) => !meets(t, P, F) && tiers.indexOf(t) > Math.max(ci, tiers.findIndex((x) => x.name === earned)));
+  const daysLeft = daysBetween(on, period.end);
+  const need = (t) => (t ? {
+    tier: t.name,
+    points: Math.max(0, t.points - P),
+    flights: t.flights ? Math.max(0, t.flights - F) : 0,
+    mode: t.mode || 'and',
+    alt: t.alt ? Math.max(0, t.alt - P) : null,
+    met: meets(t, P, F),
+    pct: Math.min(1, P / t.points),
+    target: t,
+  } : null);
+  return { period, daysLeft, points: P, flights: F, stale, earned, current, keep: need(keep), next: need(next), tiers };
+}
+
+// Which miles expire, and when.
+export function milesExpiry(id, r, on = today()) {
+  const p = PROGRAMS[id];
+  const e = p.expiry;
+  if (!r) return { kind: e.kind };
+  if (e.kind === 'none') return { kind: 'none' };
+  if (p.noExpiryTiers && p.noExpiryTiers.includes(r.tier)) return { kind: 'none', reason: `${r.tier} members' points do not expire` };
+  if (e.kind === 'inactivity') {
+    if (!r.lastActivity) return { kind: 'inactivity', unknown: true };
+    const date = addMonths(r.lastActivity, e.months);
+    return { kind: 'inactivity', date, days: daysBetween(on, date), points: r.balance };
+  }
+  const batches = (r.batches || []).map((b) => {
+    const expires = b.expires || (e.kind === 'fixed' ? endOfMonth(addMonths(`${b.earned}-01`, e.months)) : `${Number(b.earned.slice(0, 4)) + e.years}-12-31`);
+    return { ...b, expires, days: daysBetween(on, expires) };
+  }).filter((b) => b.days >= 0 && b.points > 0).sort((a, b) => a.expires.localeCompare(b.expires));
+  if (!batches.length) return { kind: e.kind, unknown: !(r.batches || []).length, batches };
+  const first = batches[0];
+  const sameDay = batches.filter((b) => b.expires === first.expires).reduce((t, b) => t + b.points, 0);
+  return { kind: e.kind, date: first.expires, days: first.days, points: sameDay, batches };
+}
+
+// Things to act on, soonest first. level: 'red' (act now), 'amber' (soon), 'info'.
+export function alerts(s, on = today(), { horizon = 180 } = {}) {
+  const out = [];
+  for (const id of PROGRAM_IDS) {
+    const r = s.programs[id];
+    if (!r) continue;
+    const p = PROGRAMS[id];
+    const x = milesExpiry(id, r, on);
+    if (x.date && x.days <= horizon) {
+      const what = x.kind === 'inactivity' ? `All ${fmt(r.balance)} ${p.unit} expire` : `${fmt(x.points)} ${p.unit} expire`;
+      const fix = x.kind === 'inactivity' ? ' unless you earn or spend some before then.' : '.';
+      out.push({ program: id, date: x.date, days: x.days, level: x.days <= 60 ? 'red' : 'amber', kind: 'miles', text: `${what} on ${niceDate(x.date)}${fix}` });
+    }
+    if (x.unknown && x.kind === 'inactivity' && r.balance) out.push({ program: id, date: '', days: 9999, level: 'info', kind: 'setup', text: `Add your last ${p.unit} activity date to see when they expire.` });
+    if (x.unknown && (x.kind === 'fixed' || x.kind === 'yearEnd') && r.balance) out.push({ program: id, date: '', days: 9999, level: 'info', kind: 'setup', text: `Add when your ${p.unit} were earned (batches) to see when they expire.` });
+    if (r.tierExpires && r.tier && r.tier !== p.baseTier) {
+      const d = daysBetween(on, r.tierExpires);
+      if (d >= 0 && d <= 120) out.push({ program: id, date: r.tierExpires, days: d, level: d <= 45 ? 'red' : 'amber', kind: 'tier', text: `${r.tier} status ends on ${niceDate(r.tierExpires)}.` });
+    }
+    const st = statusProgress(id, r, on);
+    if (st.keep && !st.keep.met && st.daysLeft <= 120) {
+      out.push({ program: id, date: st.period.end, days: st.daysLeft, level: st.daysLeft <= 45 ? 'red' : 'amber', kind: 'status', text: `${needText(id, st.keep)} by ${niceDate(st.period.end)} to keep ${st.keep.tier}.` });
+    } else if (st.next && st.daysLeft <= 90 && st.next.pct >= 0.75) {
+      out.push({ program: id, date: st.period.end, days: st.daysLeft, level: 'info', kind: 'status', text: `Close to ${st.next.tier}: ${needText(id, st.next)} by ${niceDate(st.period.end)}.` });
+    }
+    if (r.balanceAsOf && daysBetween(r.balanceAsOf, on) > 120) out.push({ program: id, date: '', days: 9998, level: 'info', kind: 'stale', text: `Balance last updated ${niceDate(r.balanceAsOf)}.` });
+  }
+  return out.sort((a, b) => a.days - b.days);
+}
+
+export function needText(id, n) {
+  const p = PROGRAMS[id];
+  const pts = `${fmt(n.points)} more ${p.statusUnit}`;
+  if (n.met) return 'Done';
+  let t = pts;
+  if (n.flights) t = n.mode === 'or' ? `${pts} or ${n.flights} more ${p.flightsUnit}` : n.points ? `${pts} and ${n.flights} more ${p.flightsUnit}` : `${n.flights} more ${p.flightsUnit}`;
+  if (n.alt != null && n.flights) t += ` (or ${fmt(n.alt)} more ${p.statusUnit} alone)`;
+  return t;
+}
+
+export const fmt = (n) => (n == null ? '–' : Number(n).toLocaleString('en-GB'));
+
+export function totals(s) {
+  let avios = 0;
+  for (const id of AVIOS) avios += s.programs[id]?.balance || 0;
+  return { avios, programs: Object.keys(s.programs).length };
+}
