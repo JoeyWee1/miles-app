@@ -257,7 +257,9 @@ function renderRules(main) {
         ${p.rules.length > 1 ? `<p class="small muted">${p.rules.slice(1).map((x) => `From ${niceDate(x.from)}: ${x.tiers.map((t) => `${t.name} ${fmt(t.points)}`).join(', ')}`).join('<br>')}</p>` : ''}
         <p class="small"><a href="${esc(p.source)}" target="_blank" rel="noopener">Source</a> <span class="muted">· checked ${niceDate(p.checked)}</span></p>
       </article>`;
-    }).join('')}</div>`;
+    }).join('')}</div>
+    ${awards()?.exceptions ? `<h2>Routing exceptions</h2><p class="muted small">Connections that cost nothing, journeys priced as one award, and routes a programme can't book. The redemption ideas use these. Re-checked every six months, last ${niceDate(awards().exceptions.checked)}.</p>
+      <section class="card"><ul class="alerts">${awards().exceptions.rules.map((r) => `<li><b>${esc(core.PROGRAMS[r.program]?.name || r.program)}</b> ${esc(r.rule)} <a class="small" href="${esc(r.source)}" target="_blank" rel="noopener">Source</a></li>`).join('')}</ul></section>` : ''}`;
 }
 
 function renderSettings(main) {

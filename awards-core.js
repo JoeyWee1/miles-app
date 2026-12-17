@@ -182,8 +182,22 @@ export function quote(chart, from, to, ap) {
     if (from.iata === hub.iata) { const p = leg(to); return p && { prices: p, distance: direct, via: null }; }
     if (to.iata === hub.iata) { const p = leg(from); return p && { prices: p, distance: direct, via: null }; }
     if (!sensible(miles(from, hub) + miles(hub, to))) return null;
+    const dist = miles(from, hub) + miles(hub, to);
+    // through: journeys via the hub are one award, not two. A published price for the pair wins
+    // (matched either way round); otherwise the two legs added up and scaled by `factor`.
+    const t = chart.through;
+    if (t) {
+      const hit = (x, y) => (t.prices || []).find((e) => (e.from || []).includes(broad(regionOf(x))) && ((e.airports || []).includes(y.iata) || (!e.airports && (e.to || []).includes(broad(regionOf(y))))));
+      const e = hit(from, to) || hit(to, from);
+      if (e) return { prices: prices(e), distance: dist, via: hub.iata, note: `one award through ${hub.iata}` };
+      const sum = addPrices(leg(from), leg(to));
+      if (!sum) return null;
+      const p = {};
+      for (const [c, v] of Object.entries(sum)) p[c] = Math.round((v * (t.factor || 1)) / 500) * 500;
+      return { prices: p, distance: dist, via: hub.iata, note: `one award through ${hub.iata}, estimated` };
+    }
     const p = addPrices(leg(from), leg(to));
-    return p && { prices: p, distance: miles(from, hub) + miles(hub, to), via: hub.iata, note: 'two legs through the hub, estimated' };
+    return p && { prices: p, distance: dist, via: hub.iata, note: 'two legs through the hub, estimated' };
   }
   if (chart.type === 'fromRegion') {
     if (chart.id.startsWith('mileageplus')) {
