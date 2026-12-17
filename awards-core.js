@@ -323,7 +323,8 @@ export function recommend({ awards, milesState, ap, items, trips = [], origin, l
       const opts = affordable.filter((q) => q.cabin === cabin).sort((a, b) => soon(a) - soon(b) || a.need / Math.max(1, a.have) - b.need / Math.max(1, b.have)).filter((q) => !seen.has(q.bucket) && seen.add(q.bucket)).slice(0, 3);
       if (opts.length) { best[cabin] = opts[0]; picks.push(...opts); }
     }
-    const nearest = affordable.length ? null : quotes.slice().sort((a, b) => a.short / Math.max(1, a.need) - b.short / Math.max(1, b.need))[0] || null;
+    // Closest option you can't afford yet: prefer balances you actually hold.
+    const nearest = affordable.length ? null : quotes.slice().sort((a, b) => (b.have > 0) - (a.have > 0) || a.short / Math.max(1, a.need) - b.short / Math.max(1, b.need))[0] || null;
     const ids = new Set(c.items.map((i) => i.id));
     const tripNames = trips.filter((t) => (t.items || []).some((x) => ids.has(x.id || x))).map((t) => t.name);
     const types = {};
