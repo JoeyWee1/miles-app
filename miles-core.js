@@ -168,6 +168,20 @@ export const PROGRAMS = {
     periodNote: 'From 2027, Status Points are earned per calendar year and no longer reset when you move up a tier.',
     checked: '2026-12-17', source: 'https://www.cathaypacific.com/cx/en_AU/faqs/cathay-membership-programme/programme-updates-in-2027/status-qualifications/how-do-i-qualify-for-a-higher-membership-status-starting-in-2027.html',
   },
+  norwegian: {
+    name: 'Norwegian Reward', airline: 'Norwegian / Widerøe', alliance: '',
+    unit: 'Spenn', statusUnit: 'qualifying flights', flightsUnit: 'qualifying flights', flightsOnly: true,
+    expiry: { kind: 'fixed', months: 36 },
+    expiryNote: 'Spenn last 3 years from the end of the month you get them (older CashPoints: the year earned plus 2). Gold members\' Spenn do not expire while they stay Gold.',
+    noExpiryTiers: ['Gold'],
+    period: { kind: 'rolling', months: 12, trailing: true },
+    periodNote: 'Levels count qualifying flights on Norwegian and Widerøe in the last 12 months (a connection counts as two). A level lasts 12 months from the last flight that earned it.',
+    baseTier: 'Member',
+    rules: [
+      { from: '2025-01-01', tiers: [{ name: 'Traveller', points: 0, flights: 8 }, { name: 'Bronze', points: 0, flights: 16 }, { name: 'Silver', points: 0, flights: 24 }, { name: 'Gold', points: 0, flights: 32 }] },
+    ],
+    checked: '2026-12-17', source: 'https://www.wideroe.no/en/reward',
+  },
   scandic: {
     name: 'Scandic Friends', airline: 'Scandic Hotels', alliance: '', hotel: true,
     unit: 'Scandic points', statusUnit: 'points this membership year', flightsUnit: 'nights',
@@ -235,6 +249,7 @@ const ALIASES = {
   bac: ['ba', 'british airways', 'bac', 'executive club', 'ba club', 'british airways club', 'avios'],
   cathay: ['cx', 'cathay', 'cathay pacific', 'asia miles', 'marco polo'],
   scandic: ['scandic', 'scandic friends', 'scandic hotels'],
+  norwegian: ['dy', 'wf', 'norwegian', 'norwegian reward', 'wideroe', 'widerøe', 'spenn', 'cashpoints'],
 };
 export function findProgram(q) {
   const k = String(q || '').trim().toLowerCase();
@@ -462,7 +477,7 @@ export function describeOp(o) {
 
 // What each programme's points are valued in: pence per Avios, US cents per mile, MYR sen per point.
 export const CURRENCY_MINOR = { GBP: 'p', USD: '¢', MYR: 'sen', EUR: 'c', HKD: 'HK¢', SGD: 'S¢', AUD: 'A¢' };
-export const VALUE_CURRENCY = { bac: 'GBP', qrpc: 'GBP', aerclub: 'GBP', finnair: 'GBP', iberia: 'GBP', mileageplus: 'USD', atmos: 'USD', enrich: 'MYR', cathay: 'USD', eurobonus: 'EUR', scandic: 'EUR' };
+export const VALUE_CURRENCY = { bac: 'GBP', qrpc: 'GBP', aerclub: 'GBP', finnair: 'GBP', iberia: 'GBP', mileageplus: 'USD', atmos: 'USD', enrich: 'MYR', cathay: 'USD', eurobonus: 'EUR', scandic: 'EUR', norwegian: 'EUR' };
 export const valueCurrency = (id) => VALUE_CURRENCY[id] || 'USD';
 export const minorUnit = (cur) => CURRENCY_MINOR[cur] || `${cur} cents`;
 
@@ -558,7 +573,8 @@ export function periodFor(id, r, on = today()) {
   const y = d.getUTCFullYear();
   const kind = (r && r.overrides && r.overrides.periodKind) || p.period.kind;
   if (kind === 'rolling') {
-    const end = r && r.tierExpires && r.tierExpires >= on ? r.tierExpires : addDays(addMonths(on, 12), -1);
+    // trailing: always the 12 months up to today (Norwegian Reward); otherwise up to the tier expiry.
+    const end = PROGRAMS[id].period.trailing ? on : r && r.tierExpires && r.tierExpires >= on ? r.tierExpires : addDays(addMonths(on, 12), -1);
     return { start: addDays(addMonths(end, -12), 1), end, rolling: true };
   }
   let startMonth = 1;
@@ -614,7 +630,9 @@ export function statusProgress(id, r, on = today()) {
     mode: t.mode || 'and',
     alt: t.alt ? Math.max(0, t.alt - P) : null,
     met: meets(t, P, F),
-    pct: Math.min(1, P / t.points),
+    // Flight-count tiers get their own share, for a second bar.
+    flightsPct: t.flights ? Math.min(1, F / t.flights) : null,
+    pct: t.points ? Math.min(1, P / t.points) : t.flights ? Math.min(1, F / t.flights) : 1,
     target: t,
   } : null);
   // What would carry into next year if the year ended now: points above the tier reached, capped.

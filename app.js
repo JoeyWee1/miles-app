@@ -206,10 +206,14 @@ function renderOverview(main) {
     ${untracked.length ? `<section class="card"><h3>${tracked.length ? 'Add another program' : 'Add your programs'}</h3><div class="chips">${untracked.map((id) => `<button class="chip plain" data-action="edit" data-id="${id}">+ ${esc(core.PROGRAMS[id].name)} <span class="muted small">${esc(core.PROGRAMS[id].airline)}</span></button>`).join('')}</div></section>` : ''}`;
 }
 
-function bar(n, label) {
+function bar(n, label, p) {
   if (!n) return '';
-  const pct = Math.round(n.pct * 100);
-  return `<div class="tierbar"><div class="row between small"><span>${esc(label)}</span><span class="muted">${n.met ? 'Done' : `${pct}%`}</span></div><div class="progress"><div style="width:${pct}%"></div></div></div>`;
+  const one = (pct, text) => `<div class="tierbar"><div class="row between small"><span>${esc(text)}</span><span class="muted">${n.met ? 'Done' : `${Math.round(pct * 100)}%`}</span></div><div class="progress"><div style="width:${Math.round(pct * 100)}%"></div></div></div>`;
+  const t = n.target || {};
+  // Tiers that need (or accept) a number of flights get a second bar for the flights.
+  if (t.flights && t.points && p) return one(n.pct, `${label}: ${p.statusUnit}`) + one(n.flightsPct, `${t.mode === 'or' ? 'or' : 'and'} ${t.flights} ${p.flightsUnit}`);
+  if (t.flights && p) return one(n.flightsPct, `${label}: ${t.flights} ${p.flightsUnit}`);
+  return one(n.pct, label);
 }
 
 function programCard(id, on) {
@@ -240,10 +244,10 @@ function programCard(id, on) {
     <div class="sub">${r.balanceAsOf ? `as of ${niceDate(r.balanceAsOf)}` : 'Balance not set'}${tierEnd ? ` · ${esc(tier)} ${tierEnd}` : ''}</div>
     <p class="small">${exp}</p>
     <div class="status-box">
-      <div class="row between small"><span><b>${fmt(P)}</b> ${esc(p.statusUnit)}${st.carried ? ` <span class="muted">(incl. ${fmt(st.carried)} carried)</span>` : ''}${st.flights ? ` · <b>${st.flights}</b> ${esc(p.flightsUnit)}` : ''}</span><span class="muted">${st.period.rolling ? 'last 12 months' : `${st.daysLeft} days left`}</span></div>
+      <div class="row between small"><span>${p.flightsOnly ? `<b>${st.flights || 0}</b> ${esc(p.flightsUnit)}` : `<b>${fmt(P)}</b> ${esc(p.statusUnit)}`}${st.carried ? ` <span class="muted">(incl. ${fmt(st.carried)} carried)</span>` : ''}${st.flights && !p.flightsOnly ? ` · <b>${st.flights}</b> ${esc(p.flightsUnit)}` : ''}</span><span class="muted">${st.period.rolling ? 'last 12 months' : `${st.daysLeft} days left`}</span></div>
       <div class="muted small">${st.period.rolling ? `To ${niceDate(st.period.end)}` : period}${st.period.needsMonth ? ' · set your start month' : ''}${st.stale ? ' · points are from last period, update them' : ''}</div>
-      ${st.keep && tier !== p.baseTier && !st.keep.met ? bar(st.keep, `Keep ${tier}`) : ''}
-      ${st.next ? bar(st.next, st.next.tier) : ''}
+      ${st.keep && tier !== p.baseTier && !st.keep.met ? bar(st.keep, `Keep ${tier}`, p) : ''}
+      ${st.next ? bar(st.next, st.next.tier, p) : ''}
       ${keepLine}${nextLine}
       ${st.carryOut && st.carryOut.points > 0 ? `<p class="small muted">${fmt(st.carryOut.points)} ${esc(p.statusUnit)} would carry into ${Number(st.period.end.slice(0, 4)) + 1} (above ${esc(st.carryOut.tier)}, max ${fmt(st.carryOut.cap)}).</p>` : ''}
       ${matchBlock(id)}
@@ -637,8 +641,8 @@ function editForm(id) {
       <label>Status valid until<input name="tierExpires" type="date" value="${esc(r.tierExpires || '')}"></label>
     </div>
     <div class="two">
-      <label>${esc(p.statusUnit)} this period<input name="points" inputmode="numeric" value="${r.points ?? ''}" placeholder="0"></label>
-      <label>Flights this period<input name="flights" inputmode="numeric" value="${r.flights ?? ''}" placeholder="0"></label>
+      ${p.flightsOnly ? '' : `<label>${esc(p.statusUnit)} this period<input name="points" inputmode="numeric" value="${r.points ?? ''}" placeholder="0"></label>`}
+      <label>${p.flightsOnly ? `${esc(p.flightsUnit)}, last 12 months` : 'Flights this period'}<input name="flights" inputmode="numeric" value="${r.flights ?? ''}" placeholder="0"></label>
     </div>
     ${p.carryForward ? `<label>Carried forward into ${core.today().slice(0, 4)}<input name="carried" inputmode="numeric" value="${Number(r.carriedYear) === Number(core.today().slice(0, 4)) ? r.carried ?? '' : ''}" placeholder="0"><span class="hint muted">Enrich Online shows these separately. Enter ${esc(p.statusUnit)} earned this year above, without them.</span></label>` : ''}
     ${p.period.kind === 'anniversary' ? `<label>Qualification year starts in<select name="periodStartMonth"><option value="">Not set</option>${MONTHS.map((m, i) => `<option value="${i + 1}" ${r.periodStartMonth === i + 1 ? 'selected' : ''}>${m}</option>`).join('')}</select><span class="hint muted">${esc(p.periodNote || '')}</span></label>` : ''}
