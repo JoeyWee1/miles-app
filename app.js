@@ -30,7 +30,7 @@ const store = () => new GitHubStore({ ...settings, pattern: /^(miles|awards)\.js
 const travelRepo = () => settings.travelRepo || 'travel-data';
 let travel = loadLS(LS.travel, null); // { sha, items, trips, error }
 let airports = null;
-let redeemPrefs = Object.assign({ cabins: ['Y', 'J'], trip: 'oneway' }, loadLS(LS.redeem, {}));
+let redeemPrefs = Object.assign({ cabins: ['Y', 'J'], trip: 'oneway', sort: 'closest' }, loadLS(LS.redeem, {}));
 const awards = () => { try { return remote?.files['awards.json'] ? JSON.parse(remote.files['awards.json']) : null; } catch { return null; } };
 
 // Saved places come read-only from the travel app's data repo, with the same token.
@@ -309,13 +309,14 @@ function renderRedeem(main) {
   else if (!loc) body = '<section class="card empty"><p>Tell me where you are to see what your miles can get you.</p></section>';
   else if (!travel || (!travel.items.length && !travel.error)) body = '<p class="muted">Loading your saved places…</p>';
   else {
-    const recs = awardsCore.recommend({ awards: aw, milesState: state, ap, items: travel.items, trips: travel.trips, origin: loc, limit: 15, cabins: redeemPrefs.cabins, expiring: core.expiringDays(state) });
+    const recs = awardsCore.recommend({ awards: aw, milesState: state, ap, items: travel.items, trips: travel.trips, origin: loc, limit: 15, cabins: redeemPrefs.cabins, expiring: core.expiringDays(state), sort: redeemPrefs.sort, trip: redeemPrefs.trip });
     body = recs.length ? `<div class="miles-grid">${recs.map((r) => {
       const show = r.picks.filter((q) => !ret || q.enoughReturn);
       const near = !show.length ? (ret ? r.quotes.slice().sort((a, b) => (a.returnCost - a.have) - (b.returnCost - b.have))[0] : r.nearest) : null;
       const typeList = Object.entries(r.types).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([t, n]) => `${n} ${t}`).join(', ');
       return `<article class="card program redeem ${show.length ? '' : 'dim'}">
         <div class="row between"><div><div class="pname">${esc(awardsCore.placeName(r.airport))} <span class="muted">${esc(r.airport.iata)}</span></div><div class="muted small">${esc(r.airport.name)} · ${fmt(r.distance)} mi from ${esc(loc.iata)}</div></div><span class="tierbadge">${r.count} saved</span></div>
+        ${Number.isFinite(r.closeness) ? `<div class="small ${r.closeness <= 1 ? 'lv-ok' : 'muted'}">${r.closeness <= 1 ? `Cheapest option uses ${Math.round(r.closeness * 100)}% of that program's balance` : `Cheapest option needs ${Math.round(r.closeness * 100)}% of your balance`}</div>` : ''}
         <p class="small muted">${esc(r.sample.slice(0, 4).join(' · '))}${r.count > 4 ? ' …' : ''}${typeList ? `<br>${esc(typeList)}` : ''}${r.trips.length ? `<br>Trips: ${esc(r.trips.join(', '))}` : ''}</p>
         ${show.length ? `<ul class="opts">${show.map((q) => optionLine(q, ret)).join('')}</ul>` : `<p class="small">Not enough yet.${near ? ` Closest: ${esc(awardsCore.CABIN_NAME[near.cabin])} with ${esc(core.PROGRAMS[near.program].name)}, ${fmtPts(near.program, ret ? near.returnCost : near.cost)} (short ${fmt(ret ? near.returnCost - near.have : near.short)}).` : ''}</p>`}
         <details><summary class="small">All prices</summary><ul class="opts all">${r.quotes.map((q) => optionLine(q, ret)).join('')}</ul></details>
@@ -341,13 +342,14 @@ function renderRedeem(main) {
     <div class="row wrap">
       <div class="seg">${awardsCore.CABINS.map((c) => `<button data-action="cabin" data-cabin="${c}" class="${redeemPrefs.cabins.includes(c) ? 'active' : ''}">${esc(awardsCore.CABIN_NAME[c])}</button>`).join('')}</div>
       <div class="seg"><button data-action="trip" data-trip="oneway" class="${ret ? '' : 'active'}">One way</button><button data-action="trip" data-trip="return" class="${ret ? 'active' : ''}">Return</button></div>
+      <div class="seg" title="How the ideas are ordered"><button data-action="sort" data-sort="closest" class="${redeemPrefs.sort === 'places' ? '' : 'active'}">Closest to redeem</button><button data-action="sort" data-sort="places" class="${redeemPrefs.sort === 'places' ? 'active' : ''}">Most saved places</button></div>
     </div>
     ${travel?.error ? `<section class="card banner"><p>${esc(travel.error)}</p></section>` : ''}
     ${loc ? `<form class="row wrap" id="check-form"><input name="q" list="ap-list2" placeholder="Check any destination…" autocomplete="off" style="flex:1;min-width:200px"><datalist id="ap-list2"></datalist><button type="submit">Check</button>${checkDest ? '<button type="button" data-action="clear-check">Clear</button>' : ''}</form>` : ''}
     ${check}
     ${loc && travel && !travel.error ? `<h3>Ideas from your saved places</h3>` : ''}
     ${body}
-    <p class="small muted">Saver / off-peak one-way prices, before taxes and surcharges. Seats on these prices are limited, so check availability before moving points. ${aw ? `Award tables checked ${niceDate(aw.checked)}${age > 35 ? ` <span class="lv-amber">(${age} days ago, ask Claude to refresh them)</span>` : ''}.` : ''} Sources are in miles-data/awards.json.</p>`;
+    <p class="small muted">Saver / off-peak one-way prices, before taxes and surcharges. Seats on these prices are limited, so check availability before moving points. ${aw ? `Award tables checked ${niceDate(aw.checked)}${age > 35 ? ` <span class="lv-amber">(${age} days ago, the monthly refresh may have failed)</span>` : ''}.` : ''} Sources are in miles-data/awards.json.</p>`;
   const fillList = (input, list) => input.addEventListener('input', () => {
     list.innerHTML = awardsCore.searchAirports(ap, input.value, 8).map((a) => `<option value="${esc(a.iata)}">${esc(a.city || '')} · ${esc(a.name)}</option>`).join('');
   });
@@ -466,6 +468,7 @@ document.addEventListener('click', (e) => {
     if (!redeemPrefs.cabins.length) redeemPrefs.cabins = [c];
     saveLS(LS.redeem, redeemPrefs); render();
   }
+  if (b.dataset.action === 'sort') { redeemPrefs.sort = b.dataset.sort; saveLS(LS.redeem, redeemPrefs); render(); }
   if (b.dataset.action === 'trip') { redeemPrefs.trip = b.dataset.trip; saveLS(LS.redeem, redeemPrefs); render(); }
   if (b.dataset.action === 'activity') {
     act({ op: 'update', program: id, set: { lastActivity: core.today() } });

@@ -20,8 +20,9 @@ and **Cathay** (Asia Miles).
 - **Redeem**: set where you are ("KL", or use your location) and it suggests award flights to the
   places saved in your travel app, grouped by nearest airport, with what each program charges and
   whether your balance covers it (one way or return, by cabin). BA, Qatar and Aer Lingus Avios are
-  pooled. Miles that expire soon are suggested first. Check any other destination too. Award tables
-  live in miles-data/awards.json and are refreshed monthly.
+  pooled. Miles that expire soon are suggested first. Check any other destination too. Ideas are ranked
+  by how easily your balances cover them (or toggle to most saved places first). Award tables live
+  in miles-data/awards.json and refresh automatically each month.
 - **Rules**: every threshold and expiry rule with its source link and the date it was checked.
 
 See [SETUP.md](SETUP.md) for the steps to turn it on.
