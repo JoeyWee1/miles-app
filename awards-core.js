@@ -125,7 +125,7 @@ const scale = (p, f) => { if (!p || f === 1) return p; const o = {}; for (const 
 
 // One-way price for one chart between two airports, or null if the chart doesn't cover it.
 // Returns { prices: {Y,W,J,F}, distance, via, note }.
-export function quote(chart, from, to, ap) {
+export function quote(chart, from, to, ap, byId = {}) {
   if (!from || !to || from.iata === to.iata) return null;
   // scope: both ends must be in these broad regions (e.g. Aer Lingus only flies Europe and North America)
   if (chart.scope && !(chart.scope.includes(broad(regionOf(from))) && chart.scope.includes(broad(regionOf(to))))) return null;
@@ -231,8 +231,33 @@ export function quote(chart, from, to, ap) {
     const f0 = from, t0 = to;
     from = alias(from); to = alias(to);
     const swapNote = [f0, t0].filter((a, i) => a !== [from, to][i]).map((a) => `fly ${a === f0 ? 'from' : 'into'} ${(a === f0 ? from : to).iata}`).join(', ');
-    if (swapNote) { const q = quote({ ...chart, aliases: null }, from, to, ap); return q && { ...q, note: [swapNote, q.note].filter(Boolean).join('; ') }; }
+    if (swapNote) { const q = quote({ ...chart, aliases: null }, from, to, ap, byId); return q && { ...q, note: [swapNote, q.note].filter(Boolean).join('; ') }; }
     const r = chart.routes;
+    // feeder: another chart can price the flight to the hub (Enrich: MH Saver KUL-SIN, then Singapore
+    // Airlines beyond). The cheaper of that and this chart's own price for the leg is used, per cabin.
+    if (chart.feeder && byId[chart.feeder] && from.iata !== chart.hub && to.iata !== chart.hub) {
+      const hub = ap.byIata.get(chart.hub);
+      const legOf = (a) => {
+        const own = r[a.iata] ? prices(r[a.iata]) : null;
+        const fq = quote(byId[chart.feeder], a, hub, ap, byId);
+        const f = fq && fq.prices;
+        if (!own && !f) return null;
+        const out = {}; const used = {};
+        for (const c of CABINS) { const x = own && own[c], y = f && f[c]; if (x || y) { out[c] = Math.min(x || Infinity, y || Infinity); used[c] = y && (!x || y < x); } }
+        return { p: out, viaFeeder: Object.values(used).some(Boolean) };
+      };
+      let best = null;
+      for (const [near, far] of [[from, to], [to, from]]) {
+        if (!r[far.iata] || miles(hub, far) < miles(hub, near)) continue; // the long flight is the one from the hub
+        const nl = legOf(near);
+        if (!nl || !sensible(miles(near, hub) + miles(hub, far))) continue;
+        const p = addPrices(nl.p, prices(r[far.iata]));
+        if (!p) continue;
+        const tot = Math.min(...Object.values(p));
+        if (!best || tot < best.tot) best = { tot, p, near, nl, far };
+      }
+      if (best) return { prices: best.p, distance: miles(best.near, hub) + miles(hub, best.far), via: chart.hub, note: best.nl.viaFeeder ? `${best.near.iata}-${chart.hub} on the cheaper of ${chart.feederLabel || 'the feeder airline'} or this table, then ${chart.bookWith || 'this airline'}` : `two legs through ${chart.hub}` };
+    }
     if (from.iata === chart.hub && r[to.iata]) return { prices: prices(r[to.iata]), distance: direct, via: null };
     if (to.iata === chart.hub && r[from.iata]) return { prices: prices(r[from.iata]), distance: direct, via: null };
     if (r[from.iata] && r[to.iata]) {
@@ -262,8 +287,8 @@ export function quotesBetween(awards, milesState, from, to, ap) {
   const byId = Object.fromEntries(awards.charts.map((c) => [c.id, c]));
   for (const chart of awards.charts) {
     // unless: skip this chart where a more specific one prices the route (BA partners vs BA short-haul).
-    if ((chart.unless || []).some((id) => byId[id] && quote(byId[id], from, to, ap))) continue;
-    const q = quote(chart, from, to, ap);
+    if ((chart.unless || []).some((id) => byId[id] && quote(byId[id], from, to, ap, byId))) continue;
+    const q = quote(chart, from, to, ap, byId);
     if (!q) continue;
     const s = spendable(milesState, chart.program);
     for (const cabin of CABINS) {
