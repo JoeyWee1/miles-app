@@ -298,7 +298,7 @@ function optionLine(q, ret) {
   const exp = (q.bucket === 'pool' ? awardsCore.POOL : [q.program]).map((id) => core.milesExpiry(id, state.programs[id])).filter((x) => x.date).sort((a, b) => a.days - b.days)[0] || {};
   const expiring = exp.date && exp.days <= 180 ? ` <span class="lv-amber small">uses miles expiring ${niceDate(exp.date)}</span>` : '';
   const pooled = q.bucket === 'pool' ? ` <span class="muted small">(Avios pool, book with ${esc(q.bookWith || p.name)}${q.pooled ? '; move Avios there first' : ''})</span>` : '';
-  const via = q.via ? ` <span class="muted small">via ${esc(q.via)}</span>` : '';
+  const via = q.via ? ` <span class="muted small">${q.note && q.note.includes('adds no') ? esc(q.note) : `via ${esc(q.via)}`}</span>` : '';
   const revNeed = Math.max(0, Math.min(q.revAvail || 0, need - (q.bucketOwn || 0)));
   const rev = ok && revNeed ? ` <span class="small">uses ${fmt(Math.ceil(revNeed / (state.revpoints?.rate || 1)))} RevPoints</span>` : '';
   const price = buf ? `${fmt(q.have)} / ${fmt(cost)} <span class="buf">+ ${fmt(buf)}</span> ${esc(unitOf(q.program))}` : fmtPts(q.program, cost);

@@ -154,9 +154,17 @@ export function quote(chart, from, to, ap) {
     const leg = (a) => { const z = zone(a); return z ? prices(z) : null; };
     if (from.iata === hub.iata) { const p = leg(to); return p && { prices: p, distance: direct, via: null }; }
     if (to.iata === hub.iata) { const p = leg(from); return p && { prices: p, distance: direct, via: null }; }
-    if (!sensible(miles(from, hub) + miles(hub, to))) return null;
-    const p = addPrices(leg(from), leg(to));
-    return p && { prices: p, distance: miles(from, hub) + miles(hub, to), via: hub.iata, note: `two awards through ${hub.iata}` };
+    // Connections pay for each flight, except flights in a connectFree zone (Finnair zone 1), which
+    // add nothing; if both flights are in it, one zone price is charged. A free connection is worth
+    // showing even when the detour through the hub is long.
+    const zf = zone(from), zt = zone(to);
+    if (!zf || !zt) return null;
+    if (!(zf.connectFree || zt.connectFree) && !sensible(miles(from, hub) + miles(hub, to))) return null;
+    let p, note;
+    if (zf.connectFree && zt.connectFree) { p = prices(zf); note = `through ${hub.iata}, one ${zf.name} price`; }
+    else if (zf.connectFree || zt.connectFree) { p = prices(zf.connectFree ? zt : zf); note = `through ${hub.iata}; the ${(zf.connectFree ? from : to).iata} flight adds no points`; }
+    else { p = addPrices(prices(zf), prices(zt)); note = `two awards through ${hub.iata}`; }
+    return p && { prices: p, distance: miles(from, hub) + miles(hub, to), via: hub.iata, note };
   }
   if (chart.type === 'flat') {
     if (!(chart.countries.includes(from.country) && chart.countries.includes(to.country))) return null;
