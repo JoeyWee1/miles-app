@@ -497,7 +497,7 @@ export function routeQuotes(awards, milesState, from, to, ap, net) {
             const buffer = dyn ? Math.ceil((cost * (dyn.buffer || 0.25)) / 100) * 100 : 0;
             const b = bucketOf(p.chart.program);
             needBy[b] = (needBy[b] || 0) + cost + buffer;
-            return { chart: p.chart.id, program: p.chart.program, bucket: b, label: p.chart.label, bookWith: p.chart.bookWith || null, from: p.pts[0].iata, to: p.pts[p.pts.length - 1].iata, route: routeText(p.pts), carriers: p.q.carriers, cost, buffer, dynamic: dyn ? { url: dyn.url || null, note: dyn.note || null, buffer: dyn.buffer || 0.25, label: dyn.label || 'variable pricing' } : null, note: p.q.note || null, confidence: p.chart.confidence };
+            return { chart: p.chart.id, program: p.chart.program, bucket: b, label: p.chart.label, bookWith: p.chart.bookWith || null, from: p.pts[0].iata, to: p.pts[p.pts.length - 1].iata, route: routeText(p.pts), distance: p.q.distance, carriers: p.q.carriers, cost, buffer, dynamic: dyn ? { url: dyn.url || null, note: dyn.note || null, buffer: dyn.buffer || 0.25, label: dyn.label || 'variable pricing' } : null, note: p.q.note || null, confidence: p.chart.confidence };
           });
           const sig = `${cabin}|${[...new Set(ps.map((p) => p.bucket))].sort().join('+')}`;
           const cost = ps.reduce((t, p) => t + p.cost, 0), buffer = ps.reduce((t, p) => t + p.buffer, 0), need = cost + buffer;
@@ -534,20 +534,34 @@ export function routeQuotes(awards, milesState, from, to, ap, net) {
       short: cv.short, ratio: cv.ratio, buckets: cv.rows.map((r) => ({ bucket: r.bucket, need: r.need, own: r.own })),
     });
   }
-  // Split bookings (two programmes) are only worth showing where one programme alone can't do it:
-  // up to two that your balances cover when no single programme does, or the single closest one.
+  // Split bookings (two programmes) show where one programme alone can't do it: for programmes with
+  // no single-award option, and up to two your balances cover when no single programme does.
   const keep = [];
   for (const cabin of CABINS) {
     const mine = out.filter((q) => q.cabin === cabin);
     const singles = mine.filter((q) => !q.split);
     const splits = mine.filter((q) => q.split && new Set(q.parts.map((p) => p.bucket)).size === 2).sort((a, b) => a.ratio - b.ratio || a.need - b.need);
     keep.push(...singles);
+    // A programme that can't do the whole trip alone (Finnair Avios from KL to Mariehamn: Finnair
+    // doesn't fly from KL) still shows, as its cheapest split with another programme.
+    const alone = new Set(singles.map((q) => q.bucket));
+    const extra = new Map();
+    // For each such programme, prefer a split where it pays for the long flight (Finnair BKK-HEL-MHQ
+    // after Enrich KUL-BKK), not just a short hop at the end; then covered, then cheapest.
+    const longShare = (q, b) => q.parts.filter((p) => p.bucket === b).reduce((t, p) => t + p.distance, 0) / Math.max(1, q.distance);
+    for (const b of new Set(splits.flatMap((q) => q.parts.map((p) => p.bucket)))) {
+      if (alone.has(b)) continue;
+      const pick = splits.filter((q) => q.parts.some((p) => p.bucket === b)).sort((x, y) => (longShare(y, b) >= 0.5) - (longShare(x, b) >= 0.5) || y.enough - x.enough || x.need - y.need)[0];
+      if (pick) extra.set(b, pick);
+    }
+    const shown = new Set(extra.values());
+    keep.push(...shown);
     if (singles.some((q) => q.enough)) continue;
     const ok = splits.filter((q) => q.enough);
-    if (ok.length) keep.push(...ok.slice(0, 2));
+    if (ok.length) keep.push(...ok.filter((q) => !shown.has(q)).slice(0, 2));
     else {
       const bestSingle = Math.min(...singles.map((q) => q.ratio));
-      if (splits[0] && splits[0].ratio < bestSingle) keep.push(splits[0]);
+      if (splits[0] && splits[0].ratio < bestSingle && !shown.has(splits[0])) keep.push(splits[0]);
     }
   }
   return keep.sort((a, b) => CABINS.indexOf(a.cabin) - CABINS.indexOf(b.cabin) || a.ratio - b.ratio || a.need - b.need);
