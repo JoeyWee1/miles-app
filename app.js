@@ -236,6 +236,7 @@ function programCard(id, on) {
     ${core.convertible(state, id).map((c) => `<div class="small muted">+ ${fmt(c.points)} from ${esc(core.PROGRAMS[c.from].name)} (${fmt(state.programs[c.from].balance)} points, ${1 / c.rate}:1)</div>`).join('')}
     ${p.transfers ? p.transfers.map((t) => `<div class="small muted">= ${fmt(Math.floor((r.balance || 0) * t.rate))} ${esc(core.PROGRAMS[t.to].unit)} if moved to ${esc(core.PROGRAMS[t.to].name)}</div>`).join('') : ''}
     ${state.revpoints && core.REVPOINTS_TARGETS.includes(id) ? `<div class="small muted">+ ${fmt(Math.floor(state.revpoints.balance * (state.revpoints.rate || 1)))} RevPoints converted</div>` : ''}
+    ${spendLine(id, r)}
     <div class="sub">${r.balanceAsOf ? `as of ${niceDate(r.balanceAsOf)}` : 'Balance not set'}${tierEnd ? ` · ${esc(tier)} ${tierEnd}` : ''}</div>
     <p class="small">${exp}</p>
     <div class="status-box">
@@ -252,6 +253,18 @@ function programCard(id, on) {
       <button class="primary" data-action="edit" data-id="${id}">Update</button>
     </div>
   </article>`;
+}
+
+// Total that can be spent on this programme's awards: its balance, plus the rest of the Avios pool,
+// points other programmes convert into it (Scandic) and RevPoints. Shown only when it adds something.
+function spendLine(id, r) {
+  const s = awardsCore.spendable(state, id);
+  if (!s.points || s.points === (r.balance || 0)) return '';
+  const bits = [];
+  if (s.pooled) bits.push('Avios pool');
+  if (s.conv) bits.push(core.convertible(state, id).map((c) => core.PROGRAMS[c.from].name).join(', '));
+  if (s.rev) bits.push('RevPoints');
+  return `<div class="small muted">Total spending power: <b>${fmt(s.points)}</b> ${esc(core.PROGRAMS[id].unit)} (with ${esc(bits.join(' + '))})</div>`;
 }
 
 // Co-brand card switch (Enrich: AmBank Enrich Visa cuts the Elite Points needed by 30%).
