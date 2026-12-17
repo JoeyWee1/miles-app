@@ -240,11 +240,12 @@ function programCard(id, on) {
     <div class="sub">${r.balanceAsOf ? `as of ${niceDate(r.balanceAsOf)}` : 'Balance not set'}${tierEnd ? ` · ${esc(tier)} ${tierEnd}` : ''}</div>
     <p class="small">${exp}</p>
     <div class="status-box">
-      <div class="row between small"><span><b>${fmt(P)}</b> ${esc(p.statusUnit)}${st.flights ? ` · <b>${st.flights}</b> ${esc(p.flightsUnit)}` : ''}</span><span class="muted">${st.period.rolling ? 'last 12 months' : `${st.daysLeft} days left`}</span></div>
+      <div class="row between small"><span><b>${fmt(P)}</b> ${esc(p.statusUnit)}${st.carried ? ` <span class="muted">(incl. ${fmt(st.carried)} carried)</span>` : ''}${st.flights ? ` · <b>${st.flights}</b> ${esc(p.flightsUnit)}` : ''}</span><span class="muted">${st.period.rolling ? 'last 12 months' : `${st.daysLeft} days left`}</span></div>
       <div class="muted small">${st.period.rolling ? `To ${niceDate(st.period.end)}` : period}${st.period.needsMonth ? ' · set your start month' : ''}${st.stale ? ' · points are from last period, update them' : ''}</div>
       ${st.keep && tier !== p.baseTier && !st.keep.met ? bar(st.keep, `Keep ${tier}`) : ''}
       ${st.next ? bar(st.next, st.next.tier) : ''}
       ${keepLine}${nextLine}
+      ${st.carryOut && st.carryOut.points > 0 ? `<p class="small muted">${fmt(st.carryOut.points)} ${esc(p.statusUnit)} would carry into ${Number(st.period.end.slice(0, 4)) + 1} (above ${esc(st.carryOut.tier)}, max ${fmt(st.carryOut.cap)}).</p>` : ''}
       ${matchBlock(id)}
     </div>
     ${r.note ? `<p class="small muted">${esc(r.note)}</p>` : ''}
@@ -636,6 +637,7 @@ function editForm(id) {
       <label>${esc(p.statusUnit)} this period<input name="points" inputmode="numeric" value="${r.points ?? ''}" placeholder="0"></label>
       <label>Flights this period<input name="flights" inputmode="numeric" value="${r.flights ?? ''}" placeholder="0"></label>
     </div>
+    ${p.carryForward ? `<label>Carried forward into ${core.today().slice(0, 4)}<input name="carried" inputmode="numeric" value="${Number(r.carriedYear) === Number(core.today().slice(0, 4)) ? r.carried ?? '' : ''}" placeholder="0"><span class="hint muted">Enrich Online shows these separately. Enter ${esc(p.statusUnit)} earned this year above, without them.</span></label>` : ''}
     ${p.period.kind === 'anniversary' ? `<label>Qualification year starts in<select name="periodStartMonth"><option value="">Not set</option>${MONTHS.map((m, i) => `<option value="${i + 1}" ${r.periodStartMonth === i + 1 ? 'selected' : ''}>${m}</option>`).join('')}</select><span class="hint muted">${esc(p.periodNote || '')}</span></label>` : ''}
     <label>Member number<input name="member" value="${esc(r.member || '')}" autocomplete="off"></label>
     <label>Note<textarea name="note" rows="2">${esc(r.note || '')}</textarea></label>
@@ -666,6 +668,11 @@ function editForm(id) {
       const v = String(f.get(k)).trim();
       const old = r[k] ?? '';
       if (String(old) !== v) set[k] = v;
+    }
+    if (p.carryForward) {
+      const v = String(f.get('carried') || '').trim(), y = Number(core.today().slice(0, 4));
+      const cur = Number(r.carriedYear) === y ? String(r.carried ?? '') : '';
+      if (v !== cur) { set.carried = v; set.carriedYear = y; }
     }
     if ('tier' in set && set.tier === p.baseTier && !r.tier) delete set.tier;
     if ('balanceAsOf' in set && !('balance' in set) && r.balance != null) set.balance = r.balance; // re-log the balance on the new date

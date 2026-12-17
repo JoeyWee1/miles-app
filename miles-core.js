@@ -39,6 +39,9 @@ export const PROGRAMS = {
     ],
     periodNote: 'Calendar year: Elite Points earned this year decide next year\'s tier.',
     // Principal AmBank Enrich Visa cardholders need 30% fewer Elite Points (Malaysian citizens and residents).
+    // Tier Carry Forward: Elite Points above the tier you reach carry into next year (once), capped at
+    // 50% of that tier's requirement. Carried points count toward next year's tier.
+    carryForward: { cap: 0.5, source: 'https://enrich.malaysiaairlines.com/enrich/news/enrich-2026/new-updates.html' },
     card: { name: 'AmBank Enrich Visa', factor: 0.7, note: 'Principal AmBank Enrich Visa cardholders need 30% fewer Elite Points.', source: 'https://ambank.com.my/MH' },
     checked: '2026-12-17', source: 'https://enrich.malaysiaairlines.com/enrich/news/enrich-2026/new-updates.html',
   },
@@ -338,7 +341,7 @@ export const cloneState = (s) => JSON.parse(JSON.stringify(s));
 //   `currency` (fixed when logged). deduct takes the points off the balances.
 // { op: 'removeRedemption', id }   deletes it (and puts back what it took off the balances)
 
-const FIELDS = ['member', 'balance', 'balanceAsOf', 'lastActivity', 'tier', 'tierExpires', 'points', 'flights', 'pointsAsOf', 'periodStartMonth', 'batches', 'note', 'overrides', 'card', 'expiring'];
+const FIELDS = ['member', 'balance', 'balanceAsOf', 'lastActivity', 'tier', 'tierExpires', 'points', 'flights', 'pointsAsOf', 'periodStartMonth', 'batches', 'note', 'overrides', 'card', 'expiring', 'carried', 'carriedYear'];
 
 function fail(msg) { throw Object.assign(new Error(msg), { validation: true }); }
 function num(v, label, { int = true } = {}) {
@@ -390,7 +393,8 @@ export function applyOp(s, o) {
   const set = o.set || {};
   for (const [k, v] of Object.entries(set)) {
     if (!FIELDS.includes(k)) fail(`unknown field "${k}"`);
-    if (['balance', 'points', 'flights'].includes(k)) r[k] = num(v, k);
+    if (['balance', 'points', 'flights', 'carried'].includes(k)) r[k] = num(v, k);
+    else if (k === 'carriedYear') r[k] = num(v, 'carried year');
     else if (k === 'periodStartMonth') {
       const m = num(v, 'start month');
       if (m != null && (m < 1 || m > 12)) fail('start month must be 1 to 12');
@@ -593,7 +597,9 @@ export function statusProgress(id, r, on = today()) {
   const points = r?.points || 0, flights = r?.flights || 0;
   // Points entered in an earlier period don't count for this one.
   const stale = r?.pointsAsOf && r.pointsAsOf < period.start && !period.rolling;
-  const P = stale ? 0 : points, F = stale ? 0 : flights;
+  // Points carried forward into this year (Enrich Tier Carry Forward) count toward the tier.
+  const carried = p.carryForward && r?.carried && Number(r.carriedYear) === Number(period.start.slice(0, 4)) ? r.carried : 0;
+  const P = (stale ? 0 : points) + carried, F = stale ? 0 : flights;
   let earned = p.baseTier;
   for (const t of tiers) if (meets(t, P, F)) earned = t.name;
   const current = r?.tier || p.baseTier;
@@ -611,7 +617,13 @@ export function statusProgress(id, r, on = today()) {
     pct: Math.min(1, P / t.points),
     target: t,
   } : null);
-  return { period, daysLeft, points: P, flights: F, stale, earned, current, keep: need(keep), next: need(next), tiers };
+  // What would carry into next year if the year ended now: points above the tier reached, capped.
+  let carryOut = null;
+  if (p.carryForward) {
+    const t = tiers.filter((x) => P >= x.points).pop();
+    carryOut = t ? { points: Math.min(P - t.points, Math.floor(t.points * p.carryForward.cap)), tier: t.name, cap: Math.floor(t.points * p.carryForward.cap) } : { points: 0, tier: null };
+  }
+  return { period, daysLeft, points: P, flights: F, stale, earned, current, keep: need(keep), next: need(next), tiers, carried, carryOut };
 }
 
 // Which miles expire, and when.
