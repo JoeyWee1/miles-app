@@ -1,11 +1,12 @@
 import * as core from './miles-core.js';
 import { GitHubStore } from './github.js';
+import * as awardsCore from './awards-core.js';
 
 // Jeeves Miles: airline miles, expiry and elite status. Saves miles.json in a private data repo
 // through the GitHub API, with the same queued-change sync as the expenses and travel apps.
 
 const DEFAULT_REPO = 'miles-data';
-const LS = { settings: 'miles.settings', cache: 'miles.cache', pending: 'miles.pending' };
+const LS = { settings: 'miles.settings', cache: 'miles.cache', pending: 'miles.pending', travel: 'miles.travelCache', redeem: 'miles.redeem' };
 const loadLS = (k, d) => { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch { return d; } };
 const saveLS = (k, v) => localStorage.setItem(k, JSON.stringify(v));
 
@@ -21,11 +22,38 @@ let settings = readSettings();
 let remote = loadLS(LS.cache, null);
 let pending = loadLS(LS.pending, []);
 let state = core.emptyState();
-let view = { tab: ['#rules', '#settings'].includes(location.hash) ? location.hash.slice(1) : 'overview' };
+let view = { tab: ['#rules', '#settings', '#redeem'].includes(location.hash) ? location.hash.slice(1) : 'overview' };
 let sync = { busy: false, error: null, last: 0, timer: null };
 
 const configured = () => settings.owner && settings.repo && settings.token;
-const store = () => new GitHubStore({ ...settings, pattern: /^miles\.json$/ });
+const store = () => new GitHubStore({ ...settings, pattern: /^(miles|awards)\.json$/ });
+const travelRepo = () => settings.travelRepo || 'travel-data';
+let travel = loadLS(LS.travel, null); // { sha, items, trips, error }
+let airports = null;
+let redeemPrefs = Object.assign({ cabins: ['Y', 'J'], trip: 'oneway' }, loadLS(LS.redeem, {}));
+const awards = () => { try { return remote?.files['awards.json'] ? JSON.parse(remote.files['awards.json']) : null; } catch { return null; } };
+
+// Saved places come read-only from the travel app's data repo, with the same token.
+async function loadTravel() {
+  if (!configured()) return;
+  try {
+    const gh = new GitHubStore({ ...settings, repo: travelRepo(), pattern: /^(items|trips)\.json$/ });
+    const t = await gh.load();
+    if (travel && travel.sha === t.sha && !travel.error) return;
+    travel = { sha: t.sha, items: JSON.parse(t.files['items.json'] || '{"items":[]}').items || [], trips: JSON.parse(t.files['trips.json'] || '{"trips":[]}').trips || [] };
+  } catch (e) {
+    travel = { ...(travel || { items: [], trips: [] }), error: e.status === 404 ? `Can't open ${travelRepo()} (404). Add it to this token's repositories, or fix the name in Settings.` : e.message };
+  }
+  try { saveLS(LS.travel, travel); } catch { /* storage full: keep in memory */ }
+  if (view.tab === 'redeem') render();
+}
+
+async function loadAirports() {
+  if (airports) return airports;
+  const r = await fetch('airports.json');
+  airports = awardsCore.loadAirports(await r.json());
+  return airports;
+}
 
 // ---------- state + sync (same queued-change design as the travel dashboard) ----------
 
@@ -131,6 +159,7 @@ function render() {
   for (const b of document.querySelectorAll('nav [data-tab]')) b.classList.toggle('active', b.dataset.tab === view.tab);
   const main = $('#main');
   if (view.tab === 'rules') return renderRules(main);
+  if (view.tab === 'redeem' && configured()) return renderRedeem(main);
   if (view.tab === 'settings') return renderSettings(main);
   if (!configured()) {
     main.innerHTML = `<section class="card empty"><h2>Connect your miles data</h2><p>Open <b>Settings</b> and enter your GitHub username, the private <b>${esc(DEFAULT_REPO)}</b> repo, and an access token that can read and write it.</p><button class="primary" data-tab="settings">Open settings</button></section>`;
@@ -234,6 +263,7 @@ function renderSettings(main) {
       <label>GitHub username<input name="owner" value="${esc(settings.owner)}" required autocomplete="off" autocapitalize="off"></label>
       <label>Data repo name<input name="repo" value="${esc(settings.repo)}" required autocomplete="off" autocapitalize="off"></label>
       <label>Branch<input name="branch" value="${esc(settings.branch || 'main')}" required autocapitalize="off"></label>
+      <label>Travel data repo (for redemption ideas)<input name="travelRepo" value="${esc(travelRepo())}" autocomplete="off" autocapitalize="off"></label>
       <label>Access token<input name="token" type="password" value="${esc(settings.token)}" required autocomplete="off" placeholder="github_pat_…"></label>
       ${settings.borrowed ? `<p class="small">This token was copied from your travel or expenses app on this device. It works here once you add <b>${esc(settings.repo)}</b> to that token's repository access on GitHub.</p>` : ''}
       <p class="muted small">Use a fine-grained token that can access ${esc(settings.repo || DEFAULT_REPO)} with Contents: Read and write. It is stored only in this browser.</p>
@@ -242,12 +272,115 @@ function renderSettings(main) {
   $('#settings-form').addEventListener('submit', (e) => {
     e.preventDefault();
     const f = new FormData(e.target);
-    settings = { owner: f.get('owner').trim(), repo: f.get('repo').trim(), branch: f.get('branch').trim() || 'main', token: f.get('token').trim() };
+    settings = { owner: f.get('owner').trim(), repo: f.get('repo').trim(), branch: f.get('branch').trim() || 'main', token: f.get('token').trim(), travelRepo: f.get('travelRepo').trim() || 'travel-data' };
+    travel = null;
     saveLS(LS.settings, settings);
     remote = null; saveLS(LS.cache, null);
     view.tab = 'overview'; history.replaceState(null, '', '#');
-    render(); doSync();
+    render(); doSync(); loadTravel();
   });
+}
+
+// ---------- redeem ----------
+
+const fmtPts = (id, n) => `${fmt(n)} ${core.PROGRAMS[id].unit === 'points' ? `${core.PROGRAMS[id].name} points` : core.PROGRAMS[id].unit}`;
+let checkDest = null;
+
+function optionLine(q, ret) {
+  const p = core.PROGRAMS[q.program];
+  const cost = ret ? q.returnCost : q.cost;
+  const ok = ret ? q.enoughReturn : q.enough;
+  const exp = core.milesExpiry(q.program, state.programs[q.program]);
+  const expiring = exp.date && exp.days <= 180 ? ` <span class="lv-amber small">uses miles expiring ${niceDate(exp.date)}</span>` : '';
+  const pooled = q.pooled ? ' <span class="muted small">(combine your Avios first)</span>' : '';
+  const via = q.via ? ` <span class="muted small">via ${esc(q.via)}</span>` : '';
+  return `<li class="${ok ? '' : 'short'}"><b>${esc(awardsCore.CABIN_NAME[q.cabin])}</b>: ${fmtPts(q.program, cost)} <span class="muted small">${esc(p.name)}${q.confidence === 'estimate' ? ', estimate' : ''}</span>${via}${pooled}${expiring}${ok ? '' : ` <span class="small lv-red">short ${fmt(ret ? q.returnCost - q.have : q.short)}</span>`}</li>`;
+}
+
+function renderRedeem(main) {
+  const aw = awards();
+  if (!airports) { main.innerHTML = '<p class="muted">Loading airports…</p>'; loadAirports().then(render); return; }
+  const ap = airports;
+  const loc = state.location && ap.byIata.get(state.location.iata);
+  const ret = redeemPrefs.trip === 'return';
+  const age = aw ? awardsCore.tablesAge(aw, core.today()) : null;
+  let body = '';
+  if (!aw) body = `<section class="card"><p>No award tables yet: <b>awards.json</b> is missing from ${esc(settings.repo)}.</p></section>`;
+  else if (!loc) body = '<section class="card empty"><p>Tell me where you are to see what your miles can get you.</p></section>';
+  else if (!travel || (!travel.items.length && !travel.error)) body = '<p class="muted">Loading your saved places…</p>';
+  else {
+    const recs = awardsCore.recommend({ awards: aw, milesState: state, ap, items: travel.items, trips: travel.trips, origin: loc, limit: 15, cabins: redeemPrefs.cabins, expiring: core.expiringDays(state) });
+    body = recs.length ? `<div class="miles-grid">${recs.map((r) => {
+      const show = r.picks.filter((q) => !ret || q.enoughReturn);
+      const near = !show.length ? (ret ? r.quotes.slice().sort((a, b) => (a.returnCost - a.have) - (b.returnCost - b.have))[0] : r.nearest) : null;
+      const typeList = Object.entries(r.types).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([t, n]) => `${n} ${t}`).join(', ');
+      return `<article class="card program redeem ${show.length ? '' : 'dim'}">
+        <div class="row between"><div><div class="pname">${esc(awardsCore.placeName(r.airport))} <span class="muted">${esc(r.airport.iata)}</span></div><div class="muted small">${esc(r.airport.name)} · ${fmt(r.distance)} mi from ${esc(loc.iata)}</div></div><span class="tierbadge">${r.count} saved</span></div>
+        <p class="small muted">${esc(r.sample.slice(0, 4).join(' · '))}${r.count > 4 ? ' …' : ''}${typeList ? `<br>${esc(typeList)}` : ''}${r.trips.length ? `<br>Trips: ${esc(r.trips.join(', '))}` : ''}</p>
+        ${show.length ? `<ul class="opts">${show.map((q) => optionLine(q, ret)).join('')}</ul>` : `<p class="small">Not enough yet.${near ? ` Closest: ${esc(awardsCore.CABIN_NAME[near.cabin])} with ${esc(core.PROGRAMS[near.program].name)}, ${fmtPts(near.program, ret ? near.returnCost : near.cost)} (short ${fmt(ret ? near.returnCost - near.have : near.short)}).` : ''}</p>`}
+        <details><summary class="small">All prices</summary><ul class="opts all">${r.quotes.map((q) => optionLine(q, ret)).join('')}</ul></details>
+      </article>`;
+    }).join('')}</div>` : '<section class="card"><p class="muted">No saved places with coordinates away from here yet.</p></section>';
+  }
+  let check = '';
+  if (aw && loc && checkDest) {
+    const qs = awardsCore.quotesBetween(aw, state, loc, checkDest, ap).filter((q) => redeemPrefs.cabins.includes(q.cabin));
+    check = `<section class="card"><h3>${esc(loc.iata)} → ${esc(awardsCore.placeName(checkDest))} (${esc(checkDest.iata)}) <span class="muted small">${fmt(awardsCore.miles(loc, checkDest))} mi</span></h3>${qs.length ? `<ul class="opts">${qs.map((q) => optionLine(q, ret)).join('')}</ul>` : '<p class="muted">None of the tables cover this route.</p>'}</section>`;
+  }
+  main.innerHTML = `
+    <section class="card">
+      <div class="row between"><h3>Where are you?</h3>${loc ? `<span class="muted small">since ${niceDate(state.location.since)}</span>` : ''}</div>
+      <p>${loc ? `<b>${esc(state.location.label)}</b> <span class="muted">(${esc(loc.iata)}, ${esc(loc.name)})</span>` : '<span class="muted">Not set</span>'}</p>
+      <form class="row wrap" id="loc-form">
+        <input name="q" list="ap-list" placeholder="City or airport, e.g. KL, Auckland, LHR" autocomplete="off" style="flex:1;min-width:200px">
+        <datalist id="ap-list"></datalist>
+        <button class="primary" type="submit">Set</button>
+        <button type="button" data-action="geo">Use my location</button>
+      </form>
+    </section>
+    <div class="row wrap">
+      <div class="seg">${awardsCore.CABINS.map((c) => `<button data-action="cabin" data-cabin="${c}" class="${redeemPrefs.cabins.includes(c) ? 'active' : ''}">${esc(awardsCore.CABIN_NAME[c])}</button>`).join('')}</div>
+      <div class="seg"><button data-action="trip" data-trip="oneway" class="${ret ? '' : 'active'}">One way</button><button data-action="trip" data-trip="return" class="${ret ? 'active' : ''}">Return</button></div>
+    </div>
+    ${travel?.error ? `<section class="card banner"><p>${esc(travel.error)}</p></section>` : ''}
+    ${loc ? `<form class="row wrap" id="check-form"><input name="q" list="ap-list2" placeholder="Check any destination…" autocomplete="off" style="flex:1;min-width:200px"><datalist id="ap-list2"></datalist><button type="submit">Check</button>${checkDest ? '<button type="button" data-action="clear-check">Clear</button>' : ''}</form>` : ''}
+    ${check}
+    ${loc && travel && !travel.error ? `<h3>Ideas from your saved places</h3>` : ''}
+    ${body}
+    <p class="small muted">Saver / off-peak one-way prices, before taxes and surcharges. Seats on these prices are limited, so check availability before moving points. ${aw ? `Award tables checked ${niceDate(aw.checked)}${age > 35 ? ` <span class="lv-amber">(${age} days ago, ask Claude to refresh them)</span>` : ''}.` : ''} Sources are in miles-data/awards.json.</p>`;
+  const fillList = (input, list) => input.addEventListener('input', () => {
+    list.innerHTML = awardsCore.searchAirports(ap, input.value, 8).map((a) => `<option value="${esc(a.iata)}">${esc(a.city || '')} · ${esc(a.name)}</option>`).join('');
+  });
+  const lf = $('#loc-form');
+  fillList(lf.q, $('#ap-list'));
+  lf.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const q = lf.q.value.trim();
+    const a = awardsCore.searchAirports(ap, q, 1)[0];
+    if (!a) { toast(`No airport found for "${q}"`, true); return; }
+    act({ op: 'setLocation', iata: a.iata, label: /^[A-Za-z]{2,3}$/.test(q) ? awardsCore.placeName(a) : q });
+  });
+  const cf = $('#check-form');
+  if (cf) {
+    fillList(cf.q, $('#ap-list2'));
+    cf.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const a = awardsCore.searchAirports(ap, cf.q.value, 1)[0];
+      if (!a) { toast('No airport found', true); return; }
+      checkDest = a; render();
+    });
+  }
+}
+
+function useMyLocation() {
+  if (!navigator.geolocation) { toast('Location is not available in this browser', true); return; }
+  navigator.geolocation.getCurrentPosition(async (p) => {
+    const ap = await loadAirports();
+    const me = { lat: p.coords.latitude, lng: p.coords.longitude };
+    const a = ap.large.reduce((best, x) => (awardsCore.miles(me, x) < awardsCore.miles(me, best) ? x : best), ap.large[0]);
+    act({ op: 'setLocation', iata: a.iata, label: awardsCore.placeName(a) });
+    toast(`Nearest big airport: ${a.name}`);
+  }, (e) => toast(e.code === 1 ? 'Location permission was denied.' : `Couldn't get your location: ${e.message}`, true), { timeout: 20000 });
 }
 
 // ---------- edit ----------
@@ -325,6 +458,15 @@ document.addEventListener('click', (e) => {
   if (b.dataset.tab) { view.tab = b.dataset.tab; history.replaceState(null, '', b.dataset.tab === 'overview' ? '#' : `#${b.dataset.tab}`); render(); return; }
   const id = b.dataset.id;
   if (b.dataset.action === 'edit') editForm(id);
+  if (b.dataset.action === 'geo') useMyLocation();
+  if (b.dataset.action === 'clear-check') { checkDest = null; render(); }
+  if (b.dataset.action === 'cabin') {
+    const c = b.dataset.cabin;
+    redeemPrefs.cabins = redeemPrefs.cabins.includes(c) ? redeemPrefs.cabins.filter((x) => x !== c) : [...redeemPrefs.cabins, c];
+    if (!redeemPrefs.cabins.length) redeemPrefs.cabins = [c];
+    saveLS(LS.redeem, redeemPrefs); render();
+  }
+  if (b.dataset.action === 'trip') { redeemPrefs.trip = b.dataset.trip; saveLS(LS.redeem, redeemPrefs); render(); }
   if (b.dataset.action === 'activity') {
     act({ op: 'update', program: id, set: { lastActivity: core.today() } });
     toast(`${core.PROGRAMS[id].name}: activity recorded today. Expiry moved to ${niceDate(core.addMonths(core.today(), core.PROGRAMS[id].expiry.months))}.`);
@@ -342,4 +484,6 @@ function toast(msg, isErr = false) {
 rebuild();
 render();
 doSync();
+loadTravel();
+if (view.tab === 'redeem') loadAirports().then(render);
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});

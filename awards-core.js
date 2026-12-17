@@ -1,0 +1,272 @@
+// Award redemption estimates: airports, regions, award charts and recommendations.
+// Shared by the dashboard (miles-app/awards-core.js) and the CLI (miles-data/tools/awards-core.mjs).
+// Keep both copies identical. The award tables themselves are data: miles-data/awards.json.
+
+export const CABINS = ['Y', 'W', 'J', 'F'];
+export const CABIN_NAME = { Y: 'Economy', W: 'Premium economy', J: 'Business', F: 'First' };
+export const AVIOS_PROGRAMS = ['bac', 'qrpc', 'aerclub'];
+
+// ---------- airports ----------
+
+// airports.json: { fields: [iata, name, city, country, continent, lat, lng, large], airports: [[...]] }
+export function loadAirports(json) {
+  const j = typeof json === 'string' ? JSON.parse(json) : json;
+  const list = j.airports.map(([iata, name, city, country, continent, lat, lng, large]) => ({ iata, name, city, country, continent, lat, lng, large: !!large }));
+  const byIata = new Map(list.map((a) => [a.iata, a]));
+  return { list, byIata, large: list.filter((a) => a.large) };
+}
+
+// Everyday names for a few cities, so "I'm in KL" works.
+const NICKNAMES = {
+  kl: 'KUL', 'kuala lumpur': 'KUL', nyc: 'JFK', 'new york': 'JFK', la: 'LAX', 'los angeles': 'LAX', sf: 'SFO', 'san francisco': 'SFO',
+  hk: 'HKG', 'hong kong': 'HKG', london: 'LHR', paris: 'CDG', tokyo: 'HND', osaka: 'KIX', seoul: 'ICN', singapore: 'SIN', bangkok: 'BKK',
+  sydney: 'SYD', melbourne: 'MEL', auckland: 'AKL', dubai: 'DXB', doha: 'DOH', dublin: 'DUB', oslo: 'OSL', stockholm: 'ARN', copenhagen: 'CPH',
+  chicago: 'ORD', seattle: 'SEA', washington: 'IAD', boston: 'BOS', vancouver: 'YVR', toronto: 'YYZ', beijing: 'PEK', shanghai: 'PVG', taipei: 'TPE',
+  penang: 'PEN', 'kota kinabalu': 'BKI', kuching: 'KCH', jakarta: 'CGK', bali: 'DPS', manila: 'MNL', delhi: 'DEL', mumbai: 'BOM', zurich: 'ZRH',
+  rome: 'FCO', milan: 'MXP', madrid: 'MAD', barcelona: 'BCN', amsterdam: 'AMS', frankfurt: 'FRA', munich: 'MUC', athens: 'ATH', honolulu: 'HNL',
+  christchurch: 'CHC', wellington: 'WLG', queenstown: 'ZQN', perth: 'PER', brisbane: 'BNE',
+};
+
+// A friendly name for an airport's city ("Kuala Lumpur" for KUL, not "Sepang").
+export function placeName(a) {
+  const nick = Object.entries(NICKNAMES).find(([k, v]) => v === a.iata && k.length > 3);
+  return nick ? nick[0].replace(/\b\w/g, (c) => c.toUpperCase()) : a.city || a.name;
+}
+
+// Find airports for "KL", "KUL", "Auckland", "Heathrow". Best match first.
+export function searchAirports(ap, q, limit = 8) {
+  const k = String(q || '').trim().toLowerCase();
+  if (!k) return [];
+  const out = [];
+  const add = (a) => { if (a && !out.includes(a)) out.push(a); };
+  if (NICKNAMES[k]) add(ap.byIata.get(NICKNAMES[k]));
+  if (k.length === 3) add(ap.byIata.get(k.toUpperCase()));
+  const score = (a) => {
+    const city = (a.city || '').toLowerCase(), name = a.name.toLowerCase();
+    if (city === k) return 0;
+    if (city.startsWith(k)) return 1;
+    if (name.startsWith(k)) return 2;
+    if (name.includes(k) || city.includes(k)) return 3;
+    return 9;
+  };
+  const hits = ap.list.map((a) => [score(a), a]).filter(([s]) => s < 9).sort((x, y) => x[0] - y[0] || y[1].large - x[1].large);
+  for (const [, a] of hits) add(a);
+  return out.slice(0, limit);
+}
+
+// Great-circle distance in statute miles (what award charts use).
+export function miles(a, b) {
+  const R = 3958.8, r = Math.PI / 180;
+  const dLat = (b.lat - a.lat) * r, dLng = (b.lng - a.lng) * r;
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * r) * Math.cos(b.lat * r) * Math.sin(dLng / 2) ** 2;
+  return Math.round(2 * R * Math.asin(Math.min(1, Math.sqrt(h))));
+}
+const km = (a, b) => miles(a, b) * 1.609344;
+
+// ---------- regions ----------
+
+const ME = new Set(['AE', 'SA', 'QA', 'BH', 'KW', 'OM', 'IL', 'JO', 'LB', 'SY', 'IQ', 'IR', 'YE', 'PS']);
+const AF_NORTH = new Set(['MA', 'DZ', 'TN', 'LY', 'EG', 'SD', 'EH']);
+const CENTRAL_AMERICA = new Set(['MX', 'BZ', 'GT', 'SV', 'HN', 'NI', 'CR', 'PA']);
+const SA_NORTH = new Set(['CO', 'VE', 'EC', 'PE', 'GY', 'SR', 'GF']);
+const ASIA_NORTH = new Set(['JP', 'KR', 'KP', 'CN', 'HK', 'MO', 'TW', 'MN']);
+const ASIA_CENTRAL = new Set(['IN', 'PK', 'LK', 'NP', 'BD', 'MV', 'BT', 'AF', 'KZ', 'UZ', 'TM', 'KG', 'TJ']);
+const SEA = new Set(['TH', 'MY', 'SG', 'ID', 'PH', 'VN', 'KH', 'LA', 'MM', 'BN', 'TL']);
+
+// One detailed region per airport; each chart maps it to its own regions.
+export function regionOf(a) {
+  const c = a.country;
+  if (ME.has(c)) return 'ME';
+  if (c === 'US') return a.lng < -140 ? (a.lat > 50 ? 'US_ALASKA' : 'US_HAWAII') : 'US';
+  if (c === 'CA') return 'CA';
+  if (CENTRAL_AMERICA.has(c)) return 'CENTRAL_AMERICA';
+  if (a.continent === 'NA') return 'CARIB';
+  if (a.continent === 'SA') return SA_NORTH.has(c) ? 'SA_NORTH' : 'SA_SOUTH';
+  if (a.continent === 'AF') return AF_NORTH.has(c) ? 'AF_NORTH' : 'AF';
+  if (a.continent === 'EU') return 'EU';
+  if (a.continent === 'OC') return 'OC';
+  if (ASIA_NORTH.has(c)) return 'ASIA_NORTH';
+  if (ASIA_CENTRAL.has(c)) return 'ASIA_CENTRAL';
+  if (SEA.has(c)) return 'ASIA_SOUTH';
+  return a.continent === 'AS' ? 'ASIA_CENTRAL' : 'OTHER';
+}
+const broad = (r) => ({ US: 'NA', US_ALASKA: 'NA', US_HAWAII: 'NA', CA: 'NA', CENTRAL_AMERICA: 'NA', CARIB: 'NA', SA_NORTH: 'SA', SA_SOUTH: 'SA', AF_NORTH: 'AF', AF: 'AF', EU: 'EU', ME: 'ME', OC: 'OC', ASIA_NORTH: 'AS', ASIA_CENTRAL: 'AS', ASIA_SOUTH: 'AS' }[r] || 'OTHER');
+const atmosZone = (r) => (['ASIA_NORTH', 'ASIA_CENTRAL', 'ASIA_SOUTH', 'OC', 'US_HAWAII'].includes(r) ? 'APAC' : ['EU', 'ME', 'AF', 'AF_NORTH'].includes(r) ? 'EMEA' : 'AMERICAS');
+const unitedRegion = (r) => ({ US_ALASKA: 'CA', CA: 'CA', CARIB: 'CARIB', CENTRAL_AMERICA: 'CENTRAL_AMERICA', SA_NORTH: 'SA_NORTH', SA_SOUTH: 'SA_SOUTH', EU: 'EU', ME: 'ME', AF_NORTH: 'AF_NORTH', AF: 'AF', ASIA_CENTRAL: 'ASIA_CENTRAL', ASIA_NORTH: 'ASIA_NORTH', ASIA_SOUTH: 'ASIA_SOUTH', OC: 'OC', US_HAWAII: 'OC' }[r] || null);
+const sasRegion = (r) => ({ US: 'NA', US_ALASKA: 'NA', US_HAWAII: 'NA', CA: 'NA', CENTRAL_AMERICA: 'CENTRAL_AMERICA', CARIB: 'CARIB', SA_NORTH: 'SA', SA_SOUTH: 'SA', EU: 'EU', ME: 'ME', AF_NORTH: 'AF_NORTH', AF: 'AF', ASIA_NORTH: 'ASIA', ASIA_CENTRAL: 'ASIA', ASIA_SOUTH: 'SEA', OC: 'OC' }[r] || null);
+
+// ---------- quotes ----------
+
+function band(bands, dist, split) {
+  for (const b of bands) {
+    if (dist > b.max) continue;
+    if (b.type && split) { if ((dist <= split) !== (b.type === 1)) continue; }
+    return b;
+  }
+  return null;
+}
+function prices(row) {
+  if (!row) return null;
+  const out = {};
+  for (const c of CABINS) if (row[c]) out[c] = row[c];
+  return Object.keys(out).length ? out : null;
+}
+function addPrices(a, b) {
+  if (!a || !b) return null;
+  const out = {};
+  for (const c of CABINS) if (a[c] && b[c]) out[c] = a[c] + b[c];
+  return Object.keys(out).length ? out : null;
+}
+const scale = (p, f) => { if (!p || f === 1) return p; const o = {}; for (const [k, v] of Object.entries(p)) o[k] = Math.round(v * f); return o; };
+
+// One-way price for one chart between two airports, or null if the chart doesn't cover it.
+// Returns { prices: {Y,W,J,F}, distance, via, note }.
+export function quote(chart, from, to, ap) {
+  if (!from || !to || from.iata === to.iata) return null;
+  // scope: both ends must be in these broad regions (e.g. Aer Lingus only flies Europe and North America)
+  if (chart.scope && !(chart.scope.includes(broad(regionOf(from))) && chart.scope.includes(broad(regionOf(to))))) return null;
+  const direct = miles(from, to);
+  const sensible = (via) => via <= direct * 1.5 + 300; // don't route through a hub on the other side of the world
+  if (chart.type === 'distance') {
+    const hub = chart.hubs && chart.hubs.map((h) => ap.byIata.get(h)).find(Boolean);
+    const viaHub = hub && from.iata !== hub.iata && to.iata !== hub.iata ? hub : null;
+    if (viaHub && !sensible(miles(from, viaHub) + miles(viaHub, to))) return null;
+    if (viaHub && chart.perSegment) {
+      const p = addPrices(prices(band(chart.bands, miles(from, viaHub), chart.shortSplit)), prices(band(chart.bands, miles(viaHub, to), chart.shortSplit)));
+      return p && { prices: p, distance: miles(from, viaHub) + miles(viaHub, to), via: viaHub.iata };
+    }
+    const dist = viaHub ? miles(from, viaHub) + miles(viaHub, to) : direct;
+    const p = prices(band(chart.bands, dist, chart.shortSplit));
+    return p && { prices: p, distance: dist, via: viaHub ? viaHub.iata : null, note: chart.perSegment ? 'nonstop price; a connection costs two awards' : null };
+  }
+  if (chart.type === 'regionDistance') {
+    const z = [atmosZone(regionOf(from)), atmosZone(regionOf(to))];
+    const zone = z.includes('APAC') ? 'APAC' : z.includes('EMEA') ? 'EMEA' : 'AMERICAS';
+    const p = prices(band(chart.charts[zone], direct, null));
+    return p && { prices: p, distance: direct, via: null };
+  }
+  if (chart.type === 'region') {
+    const hub = ap.byIata.get(chart.hubs[0]);
+    const leg = (a) => prices(chart.regions[broad(regionOf(a))]);
+    if (from.iata === hub.iata) { const p = leg(to); return p && { prices: p, distance: direct, via: null }; }
+    if (to.iata === hub.iata) { const p = leg(from); return p && { prices: p, distance: direct, via: null }; }
+    if (!sensible(miles(from, hub) + miles(hub, to))) return null;
+    const p = addPrices(leg(from), leg(to));
+    return p && { prices: p, distance: miles(from, hub) + miles(hub, to), via: hub.iata, note: 'two legs through the hub, estimated' };
+  }
+  if (chart.type === 'fromRegion') {
+    if (chart.id.startsWith('mileageplus')) {
+      const rf = regionOf(from), rt = regionOf(to);
+      const other = rf === 'US' ? rt : rt === 'US' ? rf : null;
+      if (!other || other === 'US') return null;
+      const r = unitedRegion(other);
+      const p = r && prices(chart.regions[r]);
+      return p && { prices: p, distance: direct, via: null };
+    }
+    const rf = sasRegion(regionOf(from)), rt = sasRegion(regionOf(to));
+    for (const o of Object.keys(chart.byOrigin)) {
+      const other = rf === o ? rt : rt === o ? rf : null;
+      if (!other) continue;
+      const p = prices(chart.byOrigin[o][other]);
+      if (p) return { prices: scale(p, chart.oneWayFactor || 1), distance: direct, via: null };
+    }
+    return null;
+  }
+  if (chart.type === 'route') {
+    const r = chart.routes;
+    if (from.iata === chart.hub && r[to.iata]) return { prices: prices(r[to.iata]), distance: direct, via: null };
+    if (to.iata === chart.hub && r[from.iata]) return { prices: prices(r[from.iata]), distance: direct, via: null };
+    if (r[from.iata] && r[to.iata]) {
+      const h = ap.byIata.get(chart.hub);
+      if (!sensible(miles(from, h) + miles(h, to))) return null;
+      return { prices: addPrices(prices(r[from.iata]), prices(r[to.iata])), distance: miles(from, h) + miles(h, to), via: chart.hub, note: 'two legs through Kuala Lumpur, estimated' };
+    }
+    return null;
+  }
+  return null;
+}
+
+// What the user can spend on a chart: its program's balance, or all their Avios for Avios charts
+// (BA, Qatar and Aer Lingus Avios move between each other for free).
+export function spendable(milesState, program) {
+  const bal = (id) => milesState.programs[id]?.balance || 0;
+  if (AVIOS_PROGRAMS.includes(program)) {
+    const total = AVIOS_PROGRAMS.reduce((t, id) => t + bal(id), 0);
+    return { points: total, own: bal(program), pooled: total > bal(program) };
+  }
+  return { points: bal(program), own: bal(program), pooled: false };
+}
+
+// Every chart's price between two airports, with whether the balance covers it.
+export function quotesBetween(awards, milesState, from, to, ap) {
+  const out = [];
+  for (const chart of awards.charts) {
+    const q = quote(chart, from, to, ap);
+    if (!q) continue;
+    const s = spendable(milesState, chart.program);
+    for (const cabin of CABINS) {
+      const cost = q.prices[cabin];
+      if (!cost) continue;
+      out.push({ chart: chart.id, program: chart.program, label: chart.label, cabin, cost, returnCost: cost * 2, distance: q.distance, via: q.via, note: q.note || null, confidence: chart.confidence, have: s.points, own: s.own, pooled: s.pooled && cost > s.own, enough: s.points >= cost, enoughReturn: s.points >= cost * 2, short: Math.max(0, cost - s.points) });
+    }
+  }
+  return out.sort((a, b) => CABINS.indexOf(a.cabin) - CABINS.indexOf(b.cabin) || a.cost / Math.max(1, a.have) - b.cost / Math.max(1, b.have));
+}
+
+// ---------- clusters of saved places ----------
+
+// Groups saved travel places by their nearest big airport.
+export function clusters(items, ap, { exclude = null, maxKm = 300 } = {}) {
+  const groups = new Map();
+  for (const it of items) {
+    const lat = it.location?.lat, lng = it.location?.lng;
+    if (lat == null || lng == null) continue;
+    const p = { lat, lng };
+    let best = null, bestKm = Infinity;
+    for (const a of ap.large) { const d = km(p, a); if (d < bestKm) { bestKm = d; best = a; } }
+    if (bestKm > maxKm) {
+      for (const a of ap.list) { const d = km(p, a); if (d < bestKm) { bestKm = d; best = a; } }
+      if (bestKm > maxKm) continue;
+    }
+    if (exclude && km(p, exclude) < 150) continue;
+    if (!groups.has(best.iata)) groups.set(best.iata, { airport: best, items: [] });
+    groups.get(best.iata).items.push(it);
+  }
+  return [...groups.values()].sort((a, b) => b.items.length - a.items.length);
+}
+
+// Redemption ideas from where the user is to each cluster of saved places.
+// expiring: { program: daysUntilMilesExpire } puts programs whose miles expire within 6 months first.
+export function recommend({ awards, milesState, ap, items, trips = [], origin, limit = 12, cabins = CABINS, expiring = {} }) {
+  if (!origin) return [];
+  const cl = clusters(items, ap, { exclude: origin });
+  const out = [];
+  for (const c of cl) {
+    const quotes = quotesBetween(awards, milesState, origin, c.airport, ap).filter((q) => cabins.includes(q.cabin));
+    const affordable = quotes.filter((q) => q.enough);
+    // Up to 3 affordable options per cabin, one per program: miles expiring soon first, then the
+    // option that uses the smallest share of a balance.
+    const soon = (q) => (expiring[q.program] != null && expiring[q.program] <= 180 ? 0 : 1);
+    const best = {};
+    const picks = [];
+    for (const cabin of CABINS) {
+      const seen = new Set();
+      const opts = affordable.filter((q) => q.cabin === cabin).sort((a, b) => soon(a) - soon(b) || a.cost / Math.max(1, a.have) - b.cost / Math.max(1, b.have)).filter((q) => !seen.has(q.program) && seen.add(q.program)).slice(0, 3);
+      if (opts.length) { best[cabin] = opts[0]; picks.push(...opts); }
+    }
+    const nearest = affordable.length ? null : quotes.slice().sort((a, b) => a.short / Math.max(1, a.cost) - b.short / Math.max(1, b.cost))[0] || null;
+    const ids = new Set(c.items.map((i) => i.id));
+    const tripNames = trips.filter((t) => (t.items || []).some((x) => ids.has(x.id || x))).map((t) => t.name);
+    const types = {};
+    for (const i of c.items) types[i.type] = (types[i.type] || 0) + 1;
+    out.push({ airport: c.airport, distance: miles(origin, c.airport), count: c.items.length, sample: c.items.slice(0, 6).map((i) => i.name), types, trips: tripNames, best, picks, affordable, nearest, quotes });
+  }
+  out.sort((a, b) => (Object.keys(b.best).length > 0) - (Object.keys(a.best).length > 0) || b.count - a.count);
+  return out.slice(0, limit);
+}
+
+// Days since the award tables were checked, for the "refresh due" hint.
+export function tablesAge(awards, today) {
+  const d = (s) => Date.parse(`${s}T00:00:00Z`);
+  return Math.round((d(today) - d(awards.checked)) / 86400000);
+}

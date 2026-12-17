@@ -17,9 +17,14 @@ and **Cathay** (Asia Miles).
 - **Status**: tier, tier end date, and what is still needed this qualification period to keep
   your tier and to reach the next one, with progress bars and days left.
 - **Needs attention**: miles expiring, statuses ending and points still needed, soonest first.
+- **Redeem**: set where you are ("KL", or use your location) and it suggests award flights to the
+  places saved in your travel app, grouped by nearest airport, with what each program charges and
+  whether your balance covers it (one way or return, by cabin). BA, Qatar and Aer Lingus Avios are
+  pooled. Miles that expire soon are suggested first. Check any other destination too. Award tables
+  live in miles-data/awards.json and are refreshed monthly.
 - **Rules**: every threshold and expiry rule with its source link and the date it was checked.
 
 See [SETUP.md](SETUP.md) for the steps to turn it on.
 
-`miles-core.js` is shared with the CLI in miles-data (`tools/miles-core.mjs`). If you change
-one, copy it to the other. Program rules live at the top of that file.
+`miles-core.js`, `awards-core.js` and `airports.json` are shared with the CLI in miles-data (`tools/`).
+If you change one, copy it to the other. `airports.json` comes from OurAirports (public domain). Program rules live at the top of that file.

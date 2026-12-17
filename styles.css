@@ -240,3 +240,9 @@ button.link.plain { text-decoration: none; color: var(--text); }
 .batch.two3 { display: grid; grid-template-columns: 1fr 1fr auto; gap: 8px; margin-bottom: 6px; }
 #edit-form label { min-width: 0; }
 #edit-form input, #edit-form select { min-width: 0; width: 100%; }
+ul.opts { list-style: none; margin: 8px 0 0; padding: 0; }
+ul.opts li { padding: 5px 0; border-bottom: 1px solid var(--border); font-size: .92rem; }
+ul.opts li:last-child { border-bottom: 0; }
+ul.opts li.short { color: var(--text-secondary); }
+.redeem.dim { opacity: .75; }
+.redeem details summary { cursor: pointer; color: var(--accent); }

@@ -1,7 +1,7 @@
 // Caches the app itself so it opens offline. Data always comes from GitHub and is not cached here.
 // Bump CACHE whenever app files change so installed copies update.
-const CACHE = 'miles-v1';
-const SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'miles-core.js', 'github.js', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png'];
+const CACHE = 'miles-v2';
+const SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'miles-core.js', 'awards-core.js', 'airports.json', 'github.js', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));

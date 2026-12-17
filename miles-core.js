@@ -192,7 +192,7 @@ const addDays = (s, n) => iso(new Date(parseDate(s).getTime() + n * 86400000));
 
 // ---------- data ----------
 
-export function emptyState() { return { version: VERSION, programs: {} }; }
+export function emptyState() { return { version: VERSION, location: null, programs: {} }; }
 
 export function emptyRecord() {
   return { member: '', balance: null, balanceAsOf: '', lastActivity: '', tier: '', tierExpires: '', points: null, flights: null, pointsAsOf: '', periodStartMonth: null, batches: [], note: '', history: [], overrides: null };
@@ -202,6 +202,7 @@ export function stateFromFiles(files) {
   const s = emptyState();
   if (files && files['miles.json']) {
     const j = JSON.parse(files['miles.json']);
+    if (j.location && j.location.iata) s.location = j.location;
     for (const [id, r] of Object.entries(j.programs || {})) s.programs[id] = Object.assign(emptyRecord(), r);
   }
   return s;
@@ -218,7 +219,10 @@ export function filesFromState(s) {
     }
     programs[id] = out;
   }
-  return { 'miles.json': `${JSON.stringify({ version: VERSION, programs }, null, 2)}\n` };
+  const out = { version: VERSION };
+  if (s.location) out.location = s.location;
+  out.programs = programs;
+  return { 'miles.json': `${JSON.stringify(out, null, 2)}\n` };
 }
 
 export function changedFiles(before, after) {
@@ -234,6 +238,7 @@ export const cloneState = (s) => JSON.parse(JSON.stringify(s));
 //   Fields: member, balance, balanceAsOf, lastActivity, tier, tierExpires, points, flights,
 //   pointsAsOf, periodStartMonth, batches, note, overrides. Setting balance also logs it in history.
 // { op: 'remove', program }
+// { op: 'setLocation', iata, label }   where the user is now (for redemption ideas); iata '' clears it
 
 const FIELDS = ['member', 'balance', 'balanceAsOf', 'lastActivity', 'tier', 'tierExpires', 'points', 'flights', 'pointsAsOf', 'periodStartMonth', 'batches', 'note', 'overrides'];
 
@@ -255,6 +260,12 @@ export function tierNames(id) {
 }
 
 export function applyOp(s, o) {
+  if (o.op === 'setLocation') {
+    if (!o.iata) { s.location = null; return null; }
+    if (!/^[A-Z]{3}$/.test(o.iata)) fail('location must be a 3-letter airport code');
+    s.location = { iata: o.iata, label: String(o.label || o.iata).trim(), since: o.at || today() };
+    return s.location;
+  }
   const id = o.program;
   if (!PROGRAMS[id]) fail(`unknown program "${id}"`);
   if (o.op === 'remove') { delete s.programs[id]; return null; }
@@ -299,6 +310,7 @@ export function applyOp(s, o) {
 }
 
 export function describeOp(o) {
+  if (o.op === 'setLocation') return o.iata ? `Location: ${o.label || o.iata} (${o.iata})` : 'Clear location';
   const p = PROGRAMS[o.program];
   const name = p ? p.name : o.program;
   if (o.op === 'remove') return `Remove ${name}`;
@@ -438,6 +450,13 @@ export function needText(id, n) {
   if (n.flights) t = n.mode === 'or' ? `${pts} or ${n.flights} more ${p.flightsUnit}` : n.points ? `${pts} and ${n.flights} more ${p.flightsUnit}` : `${n.flights} more ${p.flightsUnit}`;
   if (n.alt != null && n.flights) t += ` (or ${fmt(n.alt)} more ${p.statusUnit} alone)`;
   return t;
+}
+
+// Days until each tracked program's next miles expire (for redemption ideas).
+export function expiringDays(s, on = today()) {
+  const out = {};
+  for (const id of Object.keys(s.programs)) { const x = milesExpiry(id, s.programs[id], on); if (x.date) out[id] = x.days; }
+  return out;
 }
 
 export const fmt = (n) => (n == null ? '–' : Number(n).toLocaleString('en-GB'));
