@@ -590,6 +590,7 @@ function editForm(id) {
   const r = state.programs[id] || core.emptyRecord();
   const dlg = $('#dialog');
   const batched = p.expiry.kind === 'fixed' || p.expiry.kind === 'yearEnd';
+  const expRow = (x = {}) => `<div class="batch two3 exp"><input name="x-points" inputmode="numeric" value="${x.points ?? ''}" placeholder="${esc(p.unit)}" aria-label="${esc(p.unit)} expiring"><input name="x-date" type="date" value="${esc(x.date || '')}" aria-label="Expiry date"><button type="button" class="icon" data-action="del-exp" aria-label="Remove">✕</button></div>`;
   const batchRow = (b = {}) => `<div class="batch two3"><input name="b-earned" type="month" value="${esc(b.earned || '')}" aria-label="Month earned"><input name="b-points" inputmode="numeric" value="${b.points ?? ''}" placeholder="${esc(p.unit)}" aria-label="${esc(p.unit)}"><button type="button" class="icon" data-action="del-batch" aria-label="Remove">✕</button></div>`;
   dlg.className = '';
   dlg.innerHTML = `<form class="form" method="dialog" id="edit-form">
@@ -599,6 +600,7 @@ function editForm(id) {
       <label>Balance as of<input name="balanceAsOf" type="date" value="${esc(r.balanceAsOf || core.today())}"></label>
     </div>
     ${p.expiry.kind === 'inactivity' ? `<label>Last earned or spent ${esc(p.unit)}<input name="lastActivity" type="date" value="${esc(r.lastActivity || '')}"><span class="hint muted">${esc(p.expiryNote)}</span></label>` : ''}
+    <fieldset><legend>Expiring, as your account shows it <span class="muted small">(optional)</span></legend><span class="hint muted">If ${esc(p.airline)} shows "X ${esc(p.unit)} expire on date", enter it here. It overrides the working-out ${batched ? 'from the rows below' : 'from your last activity'}.</span><div id="expiring">${(r.expiring && r.expiring.length ? r.expiring : [{}]).map(expRow).join('')}</div><button type="button" data-action="add-exp">+ Add row</button></fieldset>
     ${batched ? `<fieldset><legend>When your ${esc(p.unit)} were earned</legend><span class="hint muted">${esc(p.expiryNote)} Add one row per month (or year) with what is left from it.</span><div id="batches">${(r.batches.length ? r.batches : [{}]).map(batchRow).join('')}</div><button type="button" data-action="add-batch">+ Add row</button></fieldset>` : ''}
     <div class="two">
       <label>Status tier<select name="tier">${core.tierNames(id).map((t) => `<option ${t === (r.tier || p.baseTier) ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select></label>
@@ -625,6 +627,8 @@ function editForm(id) {
     if (b.dataset.action === 'close') dlg.close();
     if (b.dataset.action === 'add-batch') $('#batches').insertAdjacentHTML('beforeend', batchRow());
     if (b.dataset.action === 'del-batch') b.closest('.batch').remove();
+    if (b.dataset.action === 'add-exp') $('#expiring').insertAdjacentHTML('beforeend', expRow());
+    if (b.dataset.action === 'del-exp') b.closest('.batch').remove();
     if (b.dataset.action === 'remove' && confirm(`Stop tracking ${p.name}? Its saved details are removed from miles.json (they stay in git history).`)) { act({ op: 'remove', program: id }); dlg.close(); }
   });
   form.addEventListener('submit', (e) => {
@@ -643,6 +647,12 @@ function editForm(id) {
       const earned = f.getAll('b-earned'), pts = f.getAll('b-points');
       const batches = earned.map((m, i) => ({ earned: m, points: pts[i] })).filter((b) => b.earned || b.points);
       if (JSON.stringify(batches.map((b) => [b.earned, Number(b.points)])) !== JSON.stringify(r.batches.map((b) => [b.earned, b.points]))) set.batches = batches;
+    }
+    {
+      const xp = f.getAll('x-points'), xd = f.getAll('x-date');
+      const exp = xp.map((v, i) => ({ points: String(v).replace(/[,\s]/g, ''), date: xd[i] })).filter((x) => x.points || x.date);
+      const cur = (r.expiring || []).map((x) => [Number(x.points), x.date]);
+      if (JSON.stringify(exp.map((x) => [Number(x.points), x.date])) !== JSON.stringify(cur)) set.expiring = exp;
     }
     if (!state.programs[id] && !Object.keys(set).length) set.tier = p.baseTier;
     if (!Object.keys(set).length) { dlg.close(); return; }

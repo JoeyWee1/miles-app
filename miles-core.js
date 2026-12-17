@@ -240,7 +240,7 @@ export function emptyState() { return { version: VERSION, location: null, revpoi
 export const REVPOINTS_TARGETS = ['bac', 'qrpc', 'aerclub', 'finnair', 'iberia'];
 
 export function emptyRecord() {
-  return { member: '', balance: null, balanceAsOf: '', lastActivity: '', tier: '', tierExpires: '', points: null, flights: null, pointsAsOf: '', periodStartMonth: null, batches: [], note: '', history: [], overrides: null, card: false };
+  return { member: '', balance: null, balanceAsOf: '', lastActivity: '', tier: '', tierExpires: '', points: null, flights: null, pointsAsOf: '', periodStartMonth: null, batches: [], note: '', history: [], overrides: null, card: false, expiring: [] };
 }
 
 export function stateFromFiles(files) {
@@ -295,7 +295,7 @@ export const cloneState = (s) => JSON.parse(JSON.stringify(s));
 //   `currency` (fixed when logged). deduct takes the points off the balances.
 // { op: 'removeRedemption', id }   deletes it (and puts back what it took off the balances)
 
-const FIELDS = ['member', 'balance', 'balanceAsOf', 'lastActivity', 'tier', 'tierExpires', 'points', 'flights', 'pointsAsOf', 'periodStartMonth', 'batches', 'note', 'overrides', 'card'];
+const FIELDS = ['member', 'balance', 'balanceAsOf', 'lastActivity', 'tier', 'tierExpires', 'points', 'flights', 'pointsAsOf', 'periodStartMonth', 'batches', 'note', 'overrides', 'card', 'expiring'];
 
 function fail(msg) { throw Object.assign(new Error(msg), { validation: true }); }
 function num(v, label, { int = true } = {}) {
@@ -366,6 +366,13 @@ export function applyOp(s, o) {
         if (b.expires) { if (!validDate(b.expires)) fail('batch expiry must be a date like 2028-03-31'); out.expires = b.expires; }
         return out;
       }).sort((a, b) => a.earned.localeCompare(b.earned));
+    } else if (k === 'expiring') {
+      // What the programme itself says: "1,200 points expire on 31 Mar 2027" (any programme).
+      if (!Array.isArray(v)) fail('expiring must be a list');
+      r.expiring = v.map((x) => {
+        if (!x.date || !validDate(x.date)) fail('each expiring amount needs a date like 2027-03-31');
+        return { points: num(x.points, 'expiring points') ?? 0, date: x.date };
+      }).filter((x) => x.points > 0).sort((a, b) => a.date.localeCompare(b.date));
     } else if (k === 'card') {
       if (!PROGRAMS[id].card) fail(`${PROGRAMS[id].name} has no co-brand card rule`);
       r.card = v === true || v === 'true' || v === 'yes' || v === 1;
@@ -400,6 +407,7 @@ export function describeOp(o) {
   if (set.points != null && set.points !== '') bits.push(`${set.points} ${p ? p.statusUnit : 'status points'}`);
   if (set.lastActivity) bits.push(`activity ${set.lastActivity}`);
   if (set.batches) bits.push('expiry batches');
+  if (set.expiring) bits.push('expiring amounts');
   return `Update ${name}${bits.length ? `: ${bits.join(', ')}` : ''}`;
 }
 
@@ -570,6 +578,12 @@ export function milesExpiry(id, r, on = today()) {
   if (!r) return { kind: e.kind };
   if (e.kind === 'none') return { kind: 'none' };
   if (p.noExpiryTiers && p.noExpiryTiers.includes(r.tier)) return { kind: 'none', reason: `${r.tier} members' points do not expire` };
+  // Amounts and dates copied from the programme's own account page win over our own working-out.
+  const stated = (r.expiring || []).map((x) => ({ ...x, expires: x.date, days: daysBetween(on, x.date) })).filter((x) => x.days >= 0 && x.points > 0).sort((a, b) => a.date.localeCompare(b.date));
+  if (stated.length) {
+    const first = stated[0];
+    return { kind: 'stated', date: first.date, days: first.days, points: stated.filter((x) => x.date === first.date).reduce((t, x) => t + x.points, 0), batches: stated };
+  }
   if (e.kind === 'inactivity') {
     if (!r.lastActivity) return { kind: 'inactivity', unknown: true };
     const date = addMonths(r.lastActivity, e.months);
@@ -598,8 +612,8 @@ export function alerts(s, on = today(), { horizon = 180 } = {}) {
       const fix = x.kind === 'inactivity' ? ' unless you earn or spend some before then.' : '.';
       out.push({ program: id, date: x.date, days: x.days, level: x.days <= 60 ? 'red' : 'amber', kind: 'miles', text: `${what} on ${niceDate(x.date)}${fix}` });
     }
-    if (x.unknown && x.kind === 'inactivity' && r.balance) out.push({ program: id, date: '', days: 9999, level: 'info', kind: 'setup', text: `Add your last ${p.unit} activity date to see when they expire.` });
-    if (x.unknown && (x.kind === 'fixed' || x.kind === 'yearEnd') && r.balance) out.push({ program: id, date: '', days: 9999, level: 'info', kind: 'setup', text: `Add when your ${p.unit} were earned (batches) to see when they expire.` });
+    if (x.unknown && x.kind === 'inactivity' && r.balance) out.push({ program: id, date: '', days: 9999, level: 'info', kind: 'setup', text: `Add your last ${p.unit} activity date, or what your account says is expiring, to see when they expire.` });
+    if (x.unknown && (x.kind === 'fixed' || x.kind === 'yearEnd') && r.balance) out.push({ program: id, date: '', days: 9999, level: 'info', kind: 'setup', text: `Add when your ${p.unit} were earned, or what your account says is expiring, to see when they expire.` });
     if (r.tierExpires && r.tier && r.tier !== p.baseTier) {
       const d = daysBetween(on, r.tierExpires);
       if (d >= 0 && d <= 120) out.push({ program: id, date: r.tierExpires, days: d, level: d <= 45 ? 'red' : 'amber', kind: 'tier', text: `${r.tier} status ends on ${niceDate(r.tierExpires)}.` });
