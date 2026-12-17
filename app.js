@@ -378,7 +378,7 @@ function optionLine(q, ret) {
 function routeLine(q) {
   const legs = q.legs.map((l) => `${l.from}–${l.to} ${l.carriers.join('/')}`).join(' · ');
   const parts = q.parts.length > 1 ? `<br><span class="small">${q.parts.map((x) => `${esc(core.PROGRAMS[x.program].name)} ${fmt(x.cost)}${x.buffer ? `<span class="buf">+${fmt(x.buffer)}</span>` : ''} for ${esc(x.route)}`).join(' + ')}</span>` : '';
-  const note = [q.swap, q.parts.length === 1 ? q.parts[0].note : null].filter(Boolean).join('; ');
+  const note = [q.simple ? q.note.split(';')[0] : null, q.swap, q.parts.length === 1 ? q.parts[0].note : null].filter(Boolean).join('; ');
   return `<br><span class="muted small route">${esc(legs)}${note ? `, ${esc(note)}` : ''}</span>${parts}`;
 }
 

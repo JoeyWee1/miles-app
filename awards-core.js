@@ -411,6 +411,10 @@ function chartsFor(charts, carriers, net) {
   return v;
 }
 
+// Each programme's own airline, for the "own airline the whole way" option.
+const OWN_AIRLINE = { bac: 'BA', qrpc: 'QR', enrich: 'MH', cathay: 'CX', finnair: 'AY', iberia: 'IB', aerclub: 'EI', eurobonus: 'SK', atmos: 'AS', mileageplus: 'UA' };
+const OWN_NAME = { BA: 'British Airways', QR: 'Qatar Airways', MH: 'Malaysia Airlines', CX: 'Cathay Pacific', AY: 'Finnair', IB: 'Iberia', EI: 'Aer Lingus', SK: 'SAS', AS: 'Alaska', UA: 'United' };
+
 // Every way to book a routing: one award, or two consecutive awards on different charts.
 function bookings(charts, r, ap, byId, net) {
   const n = r.legs.length;
@@ -501,9 +505,17 @@ export function routeQuotes(awards, milesState, from, to, ap, net) {
           });
           const sig = `${cabin}|${[...new Set(ps.map((p) => p.bucket))].sort().join('+')}`;
           const cost = ps.reduce((t, p) => t + p.cost, 0), buffer = ps.reduce((t, p) => t + p.buffer, 0), need = cost + buffer;
+          // Also keep the cheapest option flown by the programme's own airline the whole way, so the
+          // obvious routing (Qatar via Doha) still shows next to a cheaper but odder one (Oman Air via Muscat).
+          const ownCode = OWN_AIRLINE[parts[0].chart.program];
+          const one = parts.length === 1 && ownCode && r.legs.every((l) => l.includes(ownCode));
           const prev = best.get(sig);
           const swap = [f !== from ? `fly from ${f.iata}` : '', t !== to ? `fly into ${t.iata}` : ''].filter(Boolean).join(', ');
           const rank = need + (swap ? 1 : 0) + r.legs.length * 0.01;
+          if (one && r.legs.length > 1) {
+            const k = `${sig}|one`, p1 = best.get(k);
+            if (!p1 || p1.rank > rank) best.set(k, { rank, cabin, ps, needBy, cost, buffer, need, r, swap, simple: true });
+          }
           if (prev && prev.rank <= rank) continue;
           best.set(sig, { rank, cabin, ps, needBy, cost, buffer, need, r, swap });
         }
@@ -511,6 +523,8 @@ export function routeQuotes(awards, milesState, from, to, ap, net) {
     }
   }
   const out = [];
+  // Drop a "one airline" option that is the same routing as the cheapest one.
+  for (const [k, o] of best) if (o.simple) { const main = best.get(k.slice(0, -4)); if (main && main.r === o.r && main.ps.length === o.ps.length) best.delete(k); }
   for (const o of best.values()) {
     const cv = coverage(milesState, o.needBy);
     const main = o.ps.slice().sort((a, b) => b.cost - a.cost)[0];
@@ -524,8 +538,8 @@ export function routeQuotes(awards, milesState, from, to, ap, net) {
       bookWith: o.ps.length === 1 ? main.bookWith : null, label: o.ps.map((p) => p.label).join(' + '), cabin: o.cabin,
       cost: o.cost, buffer: o.buffer, need: o.need, returnCost: o.cost * 2, returnBuffer: o.buffer * 2, returnNeed: o.need * 2,
       dynamic: dynPart ? dynPart.dynamic : null, distance: o.r.distance, via: o.r.pts.slice(1, -1).map((a) => a.iata).join(', ') || null,
-      route: routeText(o.r.pts), legs, parts: o.ps, swap: o.swap || null,
-      note: [o.swap, o.ps.length === 1 ? main.note : null].filter(Boolean).join('; ') || null,
+      route: routeText(o.r.pts), legs, parts: o.ps, swap: o.swap || null, simple: !!o.simple,
+      note: [o.simple ? `${OWN_NAME[OWN_AIRLINE[main.program]] || 'own airline'} the whole way` : null, o.swap, o.ps.length === 1 ? main.note : null].filter(Boolean).join('; ') || null,
       confidence: o.ps.some((p) => p.confidence === 'estimate') ? 'estimate' : main.confidence,
       have, own: split ? cv.own : s.own, pooled: !split && s.pooled && o.need > s.own,
       convUsed: !split && s.conv ? Math.max(0, Math.min(s.conv, o.need - s.own)) : 0,
