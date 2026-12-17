@@ -218,6 +218,13 @@ export function quote(chart, from, to, ap) {
     return null;
   }
   if (chart.type === 'route') {
+    // aliases: a nearby airport the airline doesn't serve maps to one it does (Osaka Itami -> Kansai).
+    const al = chart.aliases || {};
+    const alias = (a) => (al[a.iata] && !chart.routes[a.iata] ? ap.byIata.get(al[a.iata]) || a : a);
+    const f0 = from, t0 = to;
+    from = alias(from); to = alias(to);
+    const swapNote = [f0, t0].filter((a, i) => a !== [from, to][i]).map((a) => `fly ${a === f0 ? 'from' : 'into'} ${(a === f0 ? from : to).iata}`).join(', ');
+    if (swapNote) { const q = quote({ ...chart, aliases: null }, from, to, ap); return q && { ...q, note: [swapNote, q.note].filter(Boolean).join('; ') }; }
     const r = chart.routes;
     if (from.iata === chart.hub && r[to.iata]) return { prices: prices(r[to.iata]), distance: direct, via: null };
     if (to.iata === chart.hub && r[from.iata]) return { prices: prices(r[from.iata]), distance: direct, via: null };
