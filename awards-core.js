@@ -228,24 +228,29 @@ export function quotesBetween(awards, milesState, from, to, ap) {
     for (const cabin of CABINS) {
       const cost = q.prices[cabin];
       if (!cost) continue;
-      out.push({ chart: chart.id, program: chart.program, bucket: bucketOf(chart.program), bookWith: chart.bookWith || null, label: chart.label, cabin, cost, returnCost: cost * 2, distance: q.distance, via: q.via, note: q.note || null, confidence: chart.confidence, have: s.points, own: s.own, pooled: s.pooled && cost > s.own, rev: Math.max(0, Math.min(s.rev, cost - s.bucketOwn)), bucketOwn: s.bucketOwn, revAvail: s.rev, enough: s.points >= cost, enoughReturn: s.points >= cost * 2, short: Math.max(0, cost - s.points) });
+      // Variable (dynamic) pricing: the chart price is a floor, so add a buffer on top of it.
+      const dyn = chart.dynamic || null;
+      const buffer = dyn ? Math.ceil((cost * (dyn.buffer || 0.25)) / 100) * 100 : 0;
+      const need = cost + buffer;
+      out.push({ chart: chart.id, program: chart.program, bucket: bucketOf(chart.program), bookWith: chart.bookWith || null, label: chart.label, cabin, cost, buffer, need, returnCost: cost * 2, returnBuffer: buffer * 2, returnNeed: need * 2, dynamic: dyn ? { url: dyn.url || null, note: dyn.note || null, buffer: dyn.buffer || 0.25 } : null, distance: q.distance, via: q.via, note: q.note || null, confidence: chart.confidence, have: s.points, own: s.own, pooled: s.pooled && need > s.own, rev: Math.max(0, Math.min(s.rev, need - s.bucketOwn)), bucketOwn: s.bucketOwn, revAvail: s.rev, baseEnough: s.points >= cost, enough: s.points >= need, enoughReturn: s.points >= need * 2, short: Math.max(0, need - s.points) });
     }
   }
   // The Avios pool shows only its cheapest itinerary per cabin across Aer Lingus, Finnair and Iberia.
   const cheapestPool = {};
-  for (const q of out) if (q.bucket === 'pool' && (!cheapestPool[q.cabin] || q.cost < cheapestPool[q.cabin].cost)) cheapestPool[q.cabin] = q;
+  for (const q of out) if (q.bucket === 'pool' && (!cheapestPool[q.cabin] || q.need < cheapestPool[q.cabin].need)) cheapestPool[q.cabin] = q;
   return out.filter((q) => q.bucket !== 'pool' || cheapestPool[q.cabin] === q)
-    .sort((a, b) => CABINS.indexOf(a.cabin) - CABINS.indexOf(b.cabin) || a.cost / Math.max(1, a.have) - b.cost / Math.max(1, b.have));
+    .sort((a, b) => CABINS.indexOf(a.cabin) - CABINS.indexOf(b.cabin) || a.need / Math.max(1, a.have) - b.need / Math.max(1, b.have));
 }
 
 // How far a balance gets toward one option: own points first, then RevPoints.
-// { own, rev } are shares of the cost (0..1), pct = both together, capped at 1.
+// The target is the price plus any variable-pricing buffer. { own, rev } are shares of that target
+// (0..1), pct = both together, base = where the chart price ends (1 when there is no buffer).
 export function progressOf(q, mult = 1) {
-  const cost = q.cost * mult;
-  if (!cost) return { own: 0, rev: 0, pct: 0, revUsed: 0 };
-  const own = Math.min(q.bucketOwn ?? q.have, cost);
-  const revUsed = Math.min(q.revAvail || 0, cost - own);
-  return { own: own / cost, rev: revUsed / cost, pct: (own + revUsed) / cost, revUsed };
+  const cost = q.cost * mult, buffer = (q.buffer || 0) * mult, total = cost + buffer;
+  if (!total) return { own: 0, rev: 0, pct: 0, revUsed: 0, base: 1, have: 0, cost, buffer };
+  const own = Math.min(q.bucketOwn ?? q.have, total);
+  const revUsed = Math.min(q.revAvail || 0, total - own);
+  return { own: own / total, rev: revUsed / total, pct: (own + revUsed) / total, revUsed, base: cost / total, have: own + revUsed, cost, buffer };
 }
 
 // ---------- clusters of saved places ----------
@@ -291,10 +296,10 @@ export function recommend({ awards, milesState, ap, items, trips = [], origin, l
     const picks = [];
     for (const cabin of CABINS) {
       const seen = new Set();
-      const opts = affordable.filter((q) => q.cabin === cabin).sort((a, b) => soon(a) - soon(b) || a.cost / Math.max(1, a.have) - b.cost / Math.max(1, b.have)).filter((q) => !seen.has(q.bucket) && seen.add(q.bucket)).slice(0, 3);
+      const opts = affordable.filter((q) => q.cabin === cabin).sort((a, b) => soon(a) - soon(b) || a.need / Math.max(1, a.have) - b.need / Math.max(1, b.have)).filter((q) => !seen.has(q.bucket) && seen.add(q.bucket)).slice(0, 3);
       if (opts.length) { best[cabin] = opts[0]; picks.push(...opts); }
     }
-    const nearest = affordable.length ? null : quotes.slice().sort((a, b) => a.short / Math.max(1, a.cost) - b.short / Math.max(1, b.cost))[0] || null;
+    const nearest = affordable.length ? null : quotes.slice().sort((a, b) => a.short / Math.max(1, a.need) - b.short / Math.max(1, b.need))[0] || null;
     const ids = new Set(c.items.map((i) => i.id));
     const tripNames = trips.filter((t) => (t.items || []).some((x) => ids.has(x.id || x))).map((t) => t.name);
     const types = {};
@@ -302,7 +307,7 @@ export function recommend({ awards, milesState, ap, items, trips = [], origin, l
     const mult = trip === 'return' ? 2 : 1;
     // Closest option: the smallest cost as a share of its balance (own points + RevPoints it can use).
     let closest = null, closeness = Infinity;
-    for (const q of quotes) { const r = q.have > 0 ? (q.cost * mult) / q.have : Infinity; if (r < closeness) { closeness = r; closest = q; } }
+    for (const q of quotes) { const r = q.have > 0 ? (q.need * mult) / q.have : Infinity; if (r < closeness) { closeness = r; closest = q; } }
     const progress = closest ? progressOf(closest, mult) : null;
     out.push({ airport: c.airport, distance: miles(origin, c.airport), count: c.items.length, closeness, closest, progress, sample: c.items.slice(0, 6).map((i) => i.name), types, trips: tripNames, best, picks, affordable, nearest, quotes });
   }

@@ -292,28 +292,40 @@ let checkDest = null;
 function optionLine(q, ret) {
   const p = core.PROGRAMS[q.program];
   const cost = ret ? q.returnCost : q.cost;
+  const buf = ret ? q.returnBuffer : q.buffer;
+  const need = cost + buf;
   const ok = ret ? q.enoughReturn : q.enough;
   const exp = (q.bucket === 'pool' ? awardsCore.POOL : [q.program]).map((id) => core.milesExpiry(id, state.programs[id])).filter((x) => x.date).sort((a, b) => a.days - b.days)[0] || {};
   const expiring = exp.date && exp.days <= 180 ? ` <span class="lv-amber small">uses miles expiring ${niceDate(exp.date)}</span>` : '';
   const pooled = q.bucket === 'pool' ? ` <span class="muted small">(Avios pool, book with ${esc(q.bookWith || p.name)}${q.pooled ? '; move Avios there first' : ''})</span>` : '';
   const via = q.via ? ` <span class="muted small">via ${esc(q.via)}</span>` : '';
-  const revNeed = Math.max(0, Math.min(q.revAvail || 0, cost - (q.bucketOwn || 0)));
+  const revNeed = Math.max(0, Math.min(q.revAvail || 0, need - (q.bucketOwn || 0)));
   const rev = ok && revNeed ? ` <span class="small">uses ${fmt(Math.ceil(revNeed / (state.revpoints?.rate || 1)))} RevPoints</span>` : '';
-  return `<li class="${ok ? '' : 'short'}"><b>${esc(awardsCore.CABIN_NAME[q.cabin])}</b>: ${fmtPts(q.program, cost)} <span class="muted small">${esc(q.bucket === 'pool' ? '' : q.bookWith ? `${p.name} → ${q.bookWith}` : p.name)}${q.confidence === 'estimate' ? ', estimate' : ''}</span>${via}${pooled}${rev}${expiring}${ok ? '' : ` <span class="small lv-red">short ${fmt(ret ? q.returnCost - q.have : q.short)}</span>`}</li>`;
+  const price = buf ? `${fmt(q.have)} / ${fmt(cost)} <span class="buf">+ ${fmt(buf)}</span> ${esc(unitOf(q.program))}` : fmtPts(q.program, cost);
+  return `<li class="${ok ? '' : 'short'}"><b>${esc(awardsCore.CABIN_NAME[q.cabin])}</b>: ${price}${dynLink(q)} <span class="muted small">${esc(q.bucket === 'pool' ? '' : q.bookWith ? `${p.name} → ${q.bookWith}` : p.name)}${q.confidence === 'estimate' ? ', estimate' : ''}</span>${via}${pooled}${rev}${expiring}${ok ? '' : ` <span class="small lv-red">short ${fmt(need - q.have)}</span>`}</li>`;
 }
 
-// Progress toward the closest option: own points, then RevPoints in a lighter shade.
+const unitOf = (id) => (core.PROGRAMS[id].unit === 'points' ? `${core.PROGRAMS[id].name} points` : core.PROGRAMS[id].unit);
+// "Variable pricing" link to the airline's own award booking page.
+const dynLink = (q) => (q.dynamic ? ` <a class="small dyn" href="${esc(q.dynamic.url || '#')}" target="_blank" rel="noopener" title="${esc(q.dynamic.note || 'Price changes by date; the buffer allows for that')}">variable pricing ↗</a>` : '');
+
+// Progress toward the closest option: own points, then RevPoints in a lighter shade. With variable
+// pricing the bar runs to price + buffer, and the buffer part of the track is amber.
 function redeemBar(r, ret) {
-  const q = r.closest, g = r.progress;
-  const cost = ret ? q.returnCost : q.cost;
+  const q = r.closest;
+  const g = awardsCore.progressOf(q, ret ? 2 : 1);
   const rate = state.revpoints?.rate || 1;
   const pct = Math.min(100, Math.round(g.pct * 100));
   const ok = g.pct >= 1;
   const revTxt = g.revUsed ? ` incl. ${fmt(Math.ceil(g.revUsed / rate))} RevPoints` : '';
-  const label = ok
-    ? `Covered: ${esc(awardsCore.CABIN_NAME[q.cabin])} ${fmtPts(q.program, cost)} uses ${Math.round(r.closeness * 100)}% of ${q.bucket === 'pool' ? 'the Avios pool' : esc(core.PROGRAMS[q.program].name)}${revTxt}`
-    : `${pct}% of ${esc(awardsCore.CABIN_NAME[q.cabin])} ${fmtPts(q.program, cost)}${revTxt}`;
-  return `<div class="tierbar"><div class="small ${ok ? 'lv-ok' : 'muted'}">${label}</div><div class="progress split"><div style="width:${Math.round(Math.min(1, g.own) * 100)}%"></div><div class="rev" style="width:${Math.round(Math.min(1 - Math.min(1, g.own), g.rev) * 100)}%"></div></div></div>`;
+  const frac = g.buffer ? `${fmt(q.have)} / ${fmt(g.cost)} <span class="buf">+ ${fmt(g.buffer)}</span> ${esc(unitOf(q.program))}` : `${fmt(q.have)} / ${fmt(g.cost)} ${esc(unitOf(q.program))}`;
+  const where = q.bucket === 'pool' ? 'Avios pool' : core.PROGRAMS[q.program].name;
+  const label = `${ok ? 'Covered: ' : `${pct}%: `}${esc(awardsCore.CABIN_NAME[q.cabin])} with ${esc(where)}, ${frac}${revTxt}${dynLink(q)}`;
+  const w = (x) => `${Math.max(0, Math.round(x * 1000) / 10)}%`;
+  // Fill up to the chart price in blue (own, then RevPoints); anything past it fills the buffer in amber.
+  const fill = Math.min(1, g.pct);
+  const ownW = Math.min(g.own, g.base), revW = Math.min(g.rev, Math.max(0, g.base - ownW)), bufW = Math.max(0, fill - g.base);
+  return `<div class="tierbar"><div class="small ${ok ? 'lv-ok' : 'muted'}">${label}</div><div class="progress split">${g.buffer ? `<span class="bufzone" style="left:${w(g.base)};width:${w(1 - g.base)}"></span>` : ''}<div style="width:${w(ownW)}"></div><div class="rev" style="width:${w(revW)}"></div>${bufW ? `<div class="buffill" style="width:${w(bufW)}"></div>` : ''}</div></div>`;
 }
 
 function renderRedeem(main) {
@@ -331,13 +343,13 @@ function renderRedeem(main) {
     const recs = awardsCore.recommend({ awards: aw, milesState: state, ap, items: travel.items, trips: travel.trips, origin: loc, limit: 15, cabins: redeemPrefs.cabins, expiring: core.expiringDays(state), sort: redeemPrefs.sort, trip: redeemPrefs.trip });
     body = recs.length ? `<div class="miles-grid">${recs.map((r) => {
       const show = r.picks.filter((q) => !ret || q.enoughReturn);
-      const near = !show.length ? (ret ? r.quotes.slice().sort((a, b) => (a.returnCost - a.have) - (b.returnCost - b.have))[0] : r.nearest) : null;
+      const near = !show.length ? (ret ? r.quotes.slice().sort((a, b) => (a.returnNeed - a.have) - (b.returnNeed - b.have))[0] : r.nearest) : null;
       const typeList = Object.entries(r.types).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([t, n]) => `${n} ${t}`).join(', ');
       return `<article class="card program redeem ${show.length ? '' : 'dim'}">
         <div class="row between"><div><div class="pname">${esc(awardsCore.placeName(r.airport))} <span class="muted">${esc(r.airport.iata)}</span></div><div class="muted small">${esc(r.airport.name)} · ${fmt(r.distance)} mi from ${esc(loc.iata)}</div></div><span class="tierbadge">${r.count} saved</span></div>
         ${r.progress ? redeemBar(r, ret) : ''}
         <p class="small muted">${esc(r.sample.slice(0, 4).join(' · '))}${r.count > 4 ? ' …' : ''}${typeList ? `<br>${esc(typeList)}` : ''}${r.trips.length ? `<br>Trips: ${esc(r.trips.join(', '))}` : ''}</p>
-        ${show.length ? `<ul class="opts">${show.map((q) => optionLine(q, ret)).join('')}</ul>` : `<p class="small">Not enough yet.${near ? ` Closest: ${esc(awardsCore.CABIN_NAME[near.cabin])} with ${esc(core.PROGRAMS[near.program].name)}, ${fmtPts(near.program, ret ? near.returnCost : near.cost)} (short ${fmt(ret ? near.returnCost - near.have : near.short)}).` : ''}</p>`}
+        ${show.length ? `<ul class="opts">${show.map((q) => optionLine(q, ret)).join('')}</ul>` : `<p class="small">Not enough yet.${near ? ` Closest: ${esc(awardsCore.CABIN_NAME[near.cabin])} with ${esc(core.PROGRAMS[near.program].name)}, ${fmtPts(near.program, ret ? near.returnCost : near.cost)}${near.buffer ? ` + ${fmt(ret ? near.returnBuffer : near.buffer)} buffer` : ''} (short ${fmt((ret ? near.returnNeed : near.need) - near.have)}).` : ''}</p>`}
         <details><summary class="small">All prices</summary><ul class="opts all">${r.quotes.map((q) => optionLine(q, ret)).join('')}</ul></details>
       </article>`;
     }).join('')}</div>` : '<section class="card"><p class="muted">No saved places with coordinates away from here yet.</p></section>';
@@ -368,7 +380,7 @@ function renderRedeem(main) {
     ${check}
     ${loc && travel && !travel.error ? `<h3>Ideas from your saved places</h3>` : ''}
     ${body}
-    <p class="small muted">Saver / off-peak one-way prices, before taxes and surcharges. Seats on these prices are limited, so check availability before moving points. ${aw ? `Award tables checked ${niceDate(aw.checked)}${age > 35 ? ` <span class="lv-amber">(${age} days ago, the monthly refresh may have failed)</span>` : ''}.` : ''} Sources are in miles-data/awards.json.</p>`;
+    <p class="small muted">Saver / off-peak one-way prices, before taxes and surcharges. Programmes marked variable pricing show the usual floor price <span class="buf">+ a buffer</span> for dearer dates, and only count as covered when you have both. Seats on these prices are limited, so check availability before moving points. ${aw ? `Award tables checked ${niceDate(aw.checked)}${age > 35 ? ` <span class="lv-amber">(${age} days ago, the monthly refresh may have failed)</span>` : ''}.` : ''} Sources are in miles-data/awards.json.</p>`;
   const fillList = (input, list) => input.addEventListener('input', () => {
     list.innerHTML = awardsCore.searchAirports(ap, input.value, 8).map((a) => `<option value="${esc(a.iata)}">${esc(a.city || '')} · ${esc(a.name)}</option>`).join('');
   });

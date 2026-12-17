@@ -258,3 +258,11 @@ label.check input { width: auto; min-height: 0; }
 #red-form .two { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
 #red-form input, #red-form select { min-width: 0; width: 100%; box-sizing: border-box; }
 #red-form input[type=checkbox] { width: auto; }
+/* variable pricing buffer */
+.progress.split { position: relative; }
+.progress .bufzone { position: absolute; top: 0; bottom: 0; background: #f0b44c; opacity: .35; }
+.progress.split > div { position: relative; z-index: 1; }
+.progress.split > div.buffill { background: #e09a1a; }
+.buf { color: #b06e00; font-weight: 600; }
+@media (prefers-color-scheme: dark) { .buf { color: #f0b44c; } }
+a.dyn { color: #b06e00; white-space: nowrap; }
