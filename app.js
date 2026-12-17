@@ -196,14 +196,14 @@ function renderOverview(main) {
       <div class="tile"><div class="label">Avios pool (Aer Lingus + Finnair + Iberia)</div><div class="hero">${fmt(t.buckets.pool)}</div><div class="sub">${t.revConverted ? `+ ${fmt(t.revConverted)} RevPoints converted · ` : ''}BA ${fmt(t.buckets.bac)} · Qatar ${fmt(t.buckets.qrpc)} (kept separate)</div></div>
       <div class="tile"><div class="label">Revolut RevPoints</div><div class="hero">${state.revpoints ? fmt(state.revpoints.balance) : '–'}</div><div class="sub">${state.revpoints ? `as of ${niceDate(state.revpoints.asOf)} · 1 RevPoint = ${state.revpoints.rate} Avios or EuroBonus point · can go to BA, Qatar, the Avios pool or EuroBonus` : 'Not set'} <button class="link" data-action="revpoints">Update</button></div></div>
       <div class="tile"><div class="label">Next miles expiry</div><div class="hero ${nextExp ? `lv-${levelOf(nextExp.x.days)}` : ''}">${nextExp ? niceDate(nextExp.x.date) : '–'}</div><div class="sub">${nextExp ? `${esc(core.PROGRAMS[nextExp.id].name)} · ${fmt(nextExp.x.points)} ${esc(core.PROGRAMS[nextExp.id].unit)} · ${inDays(nextExp.x.days)}` : 'Nothing due'}</div></div>
-      <div class="tile"><div class="label">Programs</div><div class="hero">${tracked.length}</div><div class="sub">${statuses} with elite status</div></div>
+      <div class="tile"><div class="label">Programmes</div><div class="hero">${tracked.length}</div><div class="sub">${statuses} with elite status</div></div>
     </div>
     <section class="card">
       <h3>Needs attention</h3>
       ${al.length ? `<ul class="alerts">${al.map((a) => `<li class="lv-${a.level}"><button class="link plain" data-action="edit" data-id="${a.program}"><b>${esc(core.PROGRAMS[a.program].name)}</b></button> ${esc(a.text)}${a.days < 9000 ? ` <span class="muted small">${inDays(a.days)}</span>` : ''}</li>`).join('')}</ul>` : '<p class="muted">Nothing due in the next 6 months.</p>'}
     </section>
     <div class="miles-grid">${tracked.map((id) => programCard(id, on)).join('')}</div>
-    ${untracked.length ? `<section class="card"><h3>${tracked.length ? 'Add another program' : 'Add your programs'}</h3><div class="chips">${untracked.map((id) => `<button class="chip plain" data-action="edit" data-id="${id}">+ ${esc(core.PROGRAMS[id].name)} <span class="muted small">${esc(core.PROGRAMS[id].airline)}</span></button>`).join('')}</div></section>` : ''}`;
+    ${untracked.length ? `<section class="card"><h3>${tracked.length ? 'Add another programme' : 'Add your programmes'}</h3><div class="chips">${untracked.map((id) => `<button class="chip plain" data-action="edit" data-id="${id}">+ ${esc(core.PROGRAMS[id].name)} <span class="muted small">${esc(core.PROGRAMS[id].airline)}</span></button>`).join('')}</div></section>` : ''}`;
 }
 
 function bar(n, label, p) {
@@ -302,8 +302,8 @@ function cardToggle(id, r) {
 }
 
 function renderRules(main) {
-  main.innerHTML = `<h2>Program rules</h2>
-    <p class="muted small">Checked against each program's own pages in December 2026. Airlines change these often; follow the source link to confirm before relying on a date.</p>
+  main.innerHTML = `<h2>Programme rules</h2>
+    <p class="muted small">Checked against each programme's own pages in December 2026. Airlines change these often; follow the source link to confirm before relying on a date.</p>
     <div class="miles-grid">${core.PROGRAM_IDS.map((id) => {
       const p = core.PROGRAMS[id];
       const r = state.programs[id];

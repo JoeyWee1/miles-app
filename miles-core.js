@@ -401,7 +401,7 @@ export function applyOp(s, o) {
     return s.location;
   }
   const id = o.program;
-  if (!PROGRAMS[id]) fail(`unknown program "${id}"`);
+  if (!PROGRAMS[id]) fail(`unknown programme "${id}"`);
   if (o.op === 'remove') { delete s.programs[id]; return null; }
   if (o.op !== 'update') fail(`unknown change "${o.op}"`);
   const r = s.programs[id] || (s.programs[id] = emptyRecord());
@@ -491,7 +491,7 @@ export function fxFactor(fx, from, to) {
 }
 
 function addRedemption(s, o) {
-  if (!PROGRAMS[o.program]) fail(`unknown program "${o.program}"`);
+  if (!PROGRAMS[o.program]) fail(`unknown programme "${o.program}"`);
   if (!o.id) fail('redemption needs an id');
   if ((s.redemptions || []).some((x) => x.id === o.id)) return null; // replayed
   const points = num(o.points, 'points used') ?? 0;
