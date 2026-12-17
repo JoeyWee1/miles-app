@@ -238,6 +238,16 @@ export function quotesBetween(awards, milesState, from, to, ap) {
     .sort((a, b) => CABINS.indexOf(a.cabin) - CABINS.indexOf(b.cabin) || a.cost / Math.max(1, a.have) - b.cost / Math.max(1, b.have));
 }
 
+// How far a balance gets toward one option: own points first, then RevPoints.
+// { own, rev } are shares of the cost (0..1), pct = both together, capped at 1.
+export function progressOf(q, mult = 1) {
+  const cost = q.cost * mult;
+  if (!cost) return { own: 0, rev: 0, pct: 0, revUsed: 0 };
+  const own = Math.min(q.bucketOwn ?? q.have, cost);
+  const revUsed = Math.min(q.revAvail || 0, cost - own);
+  return { own: own / cost, rev: revUsed / cost, pct: (own + revUsed) / cost, revUsed };
+}
+
 // ---------- clusters of saved places ----------
 
 // Groups saved travel places by their nearest big airport.
@@ -290,8 +300,11 @@ export function recommend({ awards, milesState, ap, items, trips = [], origin, l
     const types = {};
     for (const i of c.items) types[i.type] = (types[i.type] || 0) + 1;
     const mult = trip === 'return' ? 2 : 1;
-    const closeness = quotes.reduce((m, q) => Math.min(m, q.have > 0 ? (q.cost * mult) / q.have : Infinity), Infinity);
-    out.push({ airport: c.airport, distance: miles(origin, c.airport), count: c.items.length, closeness, sample: c.items.slice(0, 6).map((i) => i.name), types, trips: tripNames, best, picks, affordable, nearest, quotes });
+    // Closest option: the smallest cost as a share of its balance (own points + RevPoints it can use).
+    let closest = null, closeness = Infinity;
+    for (const q of quotes) { const r = q.have > 0 ? (q.cost * mult) / q.have : Infinity; if (r < closeness) { closeness = r; closest = q; } }
+    const progress = closest ? progressOf(closest, mult) : null;
+    out.push({ airport: c.airport, distance: miles(origin, c.airport), count: c.items.length, closeness, closest, progress, sample: c.items.slice(0, 6).map((i) => i.name), types, trips: tripNames, best, picks, affordable, nearest, quotes });
   }
   if (sort === 'places') out.sort((a, b) => b.count - a.count || a.closeness - b.closeness);
   else out.sort((a, b) => a.closeness - b.closeness || b.count - a.count);

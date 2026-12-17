@@ -22,7 +22,7 @@ let settings = readSettings();
 let remote = loadLS(LS.cache, null);
 let pending = loadLS(LS.pending, []);
 let state = core.emptyState();
-let view = { tab: ['#rules', '#settings', '#redeem'].includes(location.hash) ? location.hash.slice(1) : 'overview' };
+let view = { tab: ['#rules', '#settings', '#redeem', '#redemptions'].includes(location.hash) ? location.hash.slice(1) : 'overview' };
 let sync = { busy: false, error: null, last: 0, timer: null };
 
 const configured = () => settings.owner && settings.repo && settings.token;
@@ -37,15 +37,15 @@ const awards = () => { try { return remote?.files['awards.json'] ? JSON.parse(re
 async function loadTravel() {
   if (!configured()) return;
   try {
-    const gh = new GitHubStore({ ...settings, repo: travelRepo(), pattern: /^(items|trips)\.json$/ });
+    const gh = new GitHubStore({ ...settings, repo: travelRepo(), pattern: /^(items|trips|fx)\.json$/ });
     const t = await gh.load();
-    if (travel && travel.sha === t.sha && !travel.error) return;
-    travel = { sha: t.sha, items: JSON.parse(t.files['items.json'] || '{"items":[]}').items || [], trips: JSON.parse(t.files['trips.json'] || '{"trips":[]}').trips || [] };
+    if (travel && travel.sha === t.sha && !travel.error && travel.fx) return;
+    travel = { sha: t.sha, items: JSON.parse(t.files['items.json'] || '{"items":[]}').items || [], trips: JSON.parse(t.files['trips.json'] || '{"trips":[]}').trips || [], fx: JSON.parse(t.files['fx.json'] || 'null') };
   } catch (e) {
     travel = { ...(travel || { items: [], trips: [] }), error: e.status === 404 ? `Can't open ${travelRepo()} (404). Add it to this token's repositories, or fix the name in Settings.` : e.message };
   }
   try { saveLS(LS.travel, travel); } catch { /* storage full: keep in memory */ }
-  if (view.tab === 'redeem') render();
+  if (view.tab === 'redeem' || view.tab === 'redemptions') render();
 }
 
 async function loadAirports() {
@@ -160,6 +160,7 @@ function render() {
   const main = $('#main');
   if (view.tab === 'rules') return renderRules(main);
   if (view.tab === 'redeem' && configured()) return renderRedeem(main);
+  if (view.tab === 'redemptions' && configured()) return renderRedemptions(main);
   if (view.tab === 'settings') return renderSettings(main);
   if (!configured()) {
     main.innerHTML = `<section class="card empty"><h2>Connect your miles data</h2><p>Open <b>Settings</b> and enter your GitHub username, the private <b>${esc(DEFAULT_REPO)}</b> repo, and an access token that can read and write it.</p><button class="primary" data-tab="settings">Open settings</button></section>`;
@@ -301,6 +302,20 @@ function optionLine(q, ret) {
   return `<li class="${ok ? '' : 'short'}"><b>${esc(awardsCore.CABIN_NAME[q.cabin])}</b>: ${fmtPts(q.program, cost)} <span class="muted small">${esc(q.bucket === 'pool' ? '' : q.bookWith ? `${p.name} → ${q.bookWith}` : p.name)}${q.confidence === 'estimate' ? ', estimate' : ''}</span>${via}${pooled}${rev}${expiring}${ok ? '' : ` <span class="small lv-red">short ${fmt(ret ? q.returnCost - q.have : q.short)}</span>`}</li>`;
 }
 
+// Progress toward the closest option: own points, then RevPoints in a lighter shade.
+function redeemBar(r, ret) {
+  const q = r.closest, g = r.progress;
+  const cost = ret ? q.returnCost : q.cost;
+  const rate = state.revpoints?.rate || 1;
+  const pct = Math.min(100, Math.round(g.pct * 100));
+  const ok = g.pct >= 1;
+  const revTxt = g.revUsed ? ` incl. ${fmt(Math.ceil(g.revUsed / rate))} RevPoints` : '';
+  const label = ok
+    ? `Covered: ${esc(awardsCore.CABIN_NAME[q.cabin])} ${fmtPts(q.program, cost)} uses ${Math.round(r.closeness * 100)}% of ${q.bucket === 'pool' ? 'the Avios pool' : esc(core.PROGRAMS[q.program].name)}${revTxt}`
+    : `${pct}% of ${esc(awardsCore.CABIN_NAME[q.cabin])} ${fmtPts(q.program, cost)}${revTxt}`;
+  return `<div class="tierbar"><div class="small ${ok ? 'lv-ok' : 'muted'}">${label}</div><div class="progress split"><div style="width:${Math.round(Math.min(1, g.own) * 100)}%"></div><div class="rev" style="width:${Math.round(Math.min(1 - Math.min(1, g.own), g.rev) * 100)}%"></div></div></div>`;
+}
+
 function renderRedeem(main) {
   const aw = awards();
   if (!airports) { main.innerHTML = '<p class="muted">Loading airports…</p>'; loadAirports().then(render); return; }
@@ -320,7 +335,7 @@ function renderRedeem(main) {
       const typeList = Object.entries(r.types).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([t, n]) => `${n} ${t}`).join(', ');
       return `<article class="card program redeem ${show.length ? '' : 'dim'}">
         <div class="row between"><div><div class="pname">${esc(awardsCore.placeName(r.airport))} <span class="muted">${esc(r.airport.iata)}</span></div><div class="muted small">${esc(r.airport.name)} · ${fmt(r.distance)} mi from ${esc(loc.iata)}</div></div><span class="tierbadge">${r.count} saved</span></div>
-        ${Number.isFinite(r.closeness) ? `<div class="small ${r.closeness <= 1 ? 'lv-ok' : 'muted'}">${r.closeness <= 1 ? `Cheapest option uses ${Math.round(r.closeness * 100)}% of that program's balance` : `Cheapest option needs ${Math.round(r.closeness * 100)}% of your balance`}</div>` : ''}
+        ${r.progress ? redeemBar(r, ret) : ''}
         <p class="small muted">${esc(r.sample.slice(0, 4).join(' · '))}${r.count > 4 ? ' …' : ''}${typeList ? `<br>${esc(typeList)}` : ''}${r.trips.length ? `<br>Trips: ${esc(r.trips.join(', '))}` : ''}</p>
         ${show.length ? `<ul class="opts">${show.map((q) => optionLine(q, ret)).join('')}</ul>` : `<p class="small">Not enough yet.${near ? ` Closest: ${esc(awardsCore.CABIN_NAME[near.cabin])} with ${esc(core.PROGRAMS[near.program].name)}, ${fmtPts(near.program, ret ? near.returnCost : near.cost)} (short ${fmt(ret ? near.returnCost - near.have : near.short)}).` : ''}</p>`}
         <details><summary class="small">All prices</summary><ul class="opts all">${r.quotes.map((q) => optionLine(q, ret)).join('')}</ul></details>
@@ -376,6 +391,104 @@ function renderRedeem(main) {
       checkDest = a; render();
     });
   }
+}
+
+// ---------- redemptions log ----------
+
+const fxTable = () => travel?.fx || null;
+
+function renderRedemptions(main) {
+  const stats = core.valueStats(state);
+  const list = state.redemptions || [];
+  main.innerHTML = `
+    <div class="row between"><h2>Redemptions</h2><button class="primary" data-action="log-redemption">+ Log a redemption</button></div>
+    <p class="muted small">Value per point = (cash price − taxes and surcharges you paid) ÷ points used. Avios in pence, United and Alaska in US cents, Enrich in MYR sen. RevPoints count as the Avios they became.</p>
+    ${stats.length ? `<div class="tiles">${stats.map((g) => `<div class="tile"><div class="label">${esc(g.label)}</div><div class="hero">${core.fmtValue(g.perPoint, g.unit)}</div><div class="sub">average per point · ${g.count} redemption${g.count === 1 ? '' : 's'} · ${fmt(g.points)} points for ${esc(g.currency)} ${fmt(Math.round(g.saved))} saved</div></div>`).join('')}</div>` : ''}
+    <section class="card scroll">
+      ${list.length ? `<table class="small redemptions"><tr><th>Date</th><th>Programme</th><th class="num">Value</th><th class="num">Points</th><th class="num">Cash price</th><th class="num">Taxes + surcharges</th><th>Trip</th><th></th></tr>
+        ${list.map((x) => { const v = core.redemptionValue(x); return `<tr>
+          <td>${niceDate(x.date)}</td>
+          <td>${esc(core.PROGRAMS[x.program]?.name || x.program)}</td>
+          <td class="num"><b>${core.fmtValue(v.perPoint, v.unit)}</b></td>
+          <td class="num">${fmt(x.points)}${x.revpoints ? `<br><span class="muted">+ ${fmt(x.revpoints)} RevPoints</span>` : ''}</td>
+          <td class="num">${esc(x.currency)} ${fmt(x.price)}</td>
+          <td class="num">${esc(x.currency)} ${fmt(x.surcharge)}</td>
+          <td>${esc(x.route || '')}${x.cabin ? ` <span class="muted">${esc(awardsCore.CABIN_NAME[x.cabin] || x.cabin)}</span>` : ''}${x.note ? `<br><span class="muted">${esc(x.note)}</span>` : ''}</td>
+          <td><button class="icon" data-action="del-redemption" data-id="${esc(x.id)}" aria-label="Remove">✕</button></td></tr>`; }).join('')}
+      </table>` : '<p class="muted">No redemptions logged yet. Log one after you book an award to track what your points are worth.</p>'}
+    </section>`;
+}
+
+function redemptionForm() {
+  const dlg = $('#dialog');
+  const ids = core.PROGRAM_IDS;
+  const first = ids.find((id) => state.programs[id]) || 'bac';
+  const curs = [...new Set(['GBP', 'USD', 'MYR', 'EUR', ...Object.keys(fxTable()?.rates || {})])];
+  dlg.className = '';
+  dlg.innerHTML = `<form class="form" method="dialog" id="red-form">
+    <h2>Log a redemption</h2>
+    <div class="two">
+      <label>Programme<select name="program">${ids.map((id) => `<option value="${id}" ${id === first ? 'selected' : ''}>${esc(core.PROGRAMS[id].name)}</option>`).join('')}</select></label>
+      <label>Date booked<input name="date" type="date" value="${core.today()}"></label>
+    </div>
+    <div class="two">
+      <label>Points used<input name="points" inputmode="numeric" placeholder="0"></label>
+      <label id="rev-field">RevPoints used<input name="revpoints" inputmode="numeric" placeholder="0"></label>
+    </div>
+    <div class="two">
+      <label>Trip<input name="route" placeholder="e.g. KUL–AKL return"></label>
+      <label>Cabin<select name="cabin"><option value="">–</option>${awardsCore.CABINS.map((c) => `<option value="${c}">${esc(awardsCore.CABIN_NAME[c])}</option>`).join('')}</select></label>
+    </div>
+    <div class="two">
+      <label>Cash price of the same ticket<input name="price" inputmode="decimal" placeholder="0"></label>
+      <label>Taxes + fuel surcharges paid<input name="surcharge" inputmode="decimal" placeholder="0"></label>
+    </div>
+    <div class="two">
+      <label>Currency<select name="currency">${curs.map((c) => `<option>${esc(c)}</option>`).join('')}</select></label>
+      <label id="fx-field">Rate<input name="fx" inputmode="decimal"><span class="hint muted" id="fx-hint"></span></label>
+    </div>
+    <label>Note<input name="note"></label>
+    <label class="check"><input type="checkbox" name="deduct" checked> Take these points off my balances</label>
+    <p class="muted small" id="red-preview"></p>
+    <p class="error" id="red-err"></p>
+    <div class="row end"><button type="button" data-action="close">Cancel</button><button class="primary" type="submit">Save</button></div>
+  </form>`;
+  dlg.showModal();
+  const form = $('#red-form');
+  let fxTouched = false;
+  const sync = (e) => {
+    const id = form.program.value;
+    const vc = core.valueCurrency(id);
+    if (e?.target === form.program) form.currency.value = vc;
+    if (e?.target === form.fx) fxTouched = true;
+    if (e?.target === form.currency || e?.target === form.program) fxTouched = false;
+    $('#rev-field').hidden = !core.REVPOINTS_TARGETS.includes(id);
+    const cur = form.currency.value;
+    $('#fx-field').hidden = cur === vc;
+    if (cur !== vc && !fxTouched) {
+      const f = core.fxFactor(fxTable(), cur, vc);
+      form.fx.value = f ? String(Math.round(f * 1e6) / 1e6) : '';
+    }
+    $('#fx-hint').textContent = `${vc} per 1 ${cur}${fxTable()?.date ? ` (rates from ${fxTable().date})` : ''}`;
+    const x = { program: id, points: Number(form.points.value.replace(/,/g, '')) || 0, revpoints: core.REVPOINTS_TARGETS.includes(id) ? Number(form.revpoints.value.replace(/,/g, '')) || 0 : 0, revRate: state.revpoints?.rate || 1, price: Number(form.price.value.replace(/,/g, '')) || 0, surcharge: Number(form.surcharge.value.replace(/,/g, '')) || 0, fx: cur === vc ? 1 : Number(form.fx.value) || 0 };
+    const v = core.redemptionValue(x);
+    $('#red-preview').textContent = v.points && x.price ? `That's ${core.fmtValue(v.perPoint, v.unit)} per point.` : '';
+  };
+  form.addEventListener('input', sync);
+  form.addEventListener('change', sync);
+  form.currency.value = core.valueCurrency(first);
+  sync();
+  form.addEventListener('click', (e) => { if (e.target.closest('[data-action=close]')) dlg.close(); });
+  form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const f = new FormData(form);
+    const id = f.get('program');
+    const g = (k) => String(f.get(k) ?? '').trim();
+    try {
+      act({ op: 'addRedemption', id: `r${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`, program: id, date: g('date'), points: g('points'), revpoints: core.REVPOINTS_TARGETS.includes(id) ? g('revpoints') : '', price: g('price'), surcharge: g('surcharge'), currency: g('currency'), fx: g('fx'), route: g('route'), cabin: g('cabin'), note: g('note'), deduct: !!f.get('deduct') });
+      dlg.close();
+    } catch (err) { $('#red-err').textContent = err.message; }
+  });
 }
 
 function useMyLocation() {
@@ -488,6 +601,8 @@ document.addEventListener('click', (e) => {
   if (b.dataset.action === 'edit') editForm(id);
   if (b.dataset.action === 'geo') useMyLocation();
   if (b.dataset.action === 'revpoints') revpointsForm();
+  if (b.dataset.action === 'log-redemption') redemptionForm();
+  if (b.dataset.action === 'del-redemption' && confirm('Remove this redemption? Any points it took off your balances are put back.')) act({ op: 'removeRedemption', id });
   if (b.dataset.action === 'clear-check') { checkDest = null; render(); }
   if (b.dataset.action === 'cabin') {
     const c = b.dataset.cabin;

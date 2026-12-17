@@ -227,7 +227,7 @@ const addDays = (s, n) => iso(new Date(parseDate(s).getTime() + n * 86400000));
 
 // ---------- data ----------
 
-export function emptyState() { return { version: VERSION, location: null, revpoints: null, programs: {} }; }
+export function emptyState() { return { version: VERSION, location: null, revpoints: null, programs: {}, redemptions: [] }; }
 
 // Revolut RevPoints: kept as their own balance, shown as "+ N RevPoints converted" on the programs
 // they can move to. Revolut lists BA, Iberia, Aer Lingus, Vueling, Qatar and Finnair among its
@@ -244,6 +244,7 @@ export function stateFromFiles(files) {
     const j = JSON.parse(files['miles.json']);
     if (j.location && j.location.iata) s.location = j.location;
     if (j.revpoints) s.revpoints = j.revpoints;
+    if (Array.isArray(j.redemptions)) s.redemptions = j.redemptions;
     for (const [id, r] of Object.entries(j.programs || {})) s.programs[id] = Object.assign(emptyRecord(), r);
   }
   return s;
@@ -264,6 +265,7 @@ export function filesFromState(s) {
   if (s.location) out.location = s.location;
   if (s.revpoints) out.revpoints = s.revpoints;
   out.programs = programs;
+  if (s.redemptions && s.redemptions.length) out.redemptions = s.redemptions;
   return { 'miles.json': `${JSON.stringify(out, null, 2)}\n` };
 }
 
@@ -282,6 +284,11 @@ export const cloneState = (s) => JSON.parse(JSON.stringify(s));
 // { op: 'remove', program }
 // { op: 'setRevpoints', balance, rate }   Revolut RevPoints balance ('' clears)
 // { op: 'setLocation', iata, label }   where the user is now (for redemption ideas); iata '' clears it
+// { op: 'addRedemption', id, program, date, points, revpoints, price, surcharge, currency, fx,
+//   route, cabin, note, deduct }   an award booked: miles (and RevPoints) used, what the same ticket
+//   would have cost in cash, and the taxes/fuel surcharges paid. fx = value currency per 1 unit of
+//   `currency` (fixed when logged). deduct takes the points off the balances.
+// { op: 'removeRedemption', id }   deletes it (and puts back what it took off the balances)
 
 const FIELDS = ['member', 'balance', 'balanceAsOf', 'lastActivity', 'tier', 'tierExpires', 'points', 'flights', 'pointsAsOf', 'periodStartMonth', 'batches', 'note', 'overrides'];
 
@@ -289,7 +296,7 @@ function fail(msg) { throw Object.assign(new Error(msg), { validation: true }); 
 function num(v, label, { int = true } = {}) {
   if (v === '' || v == null) return null;
   const n = Number(String(v).replace(/[,\s]/g, ''));
-  if (!Number.isFinite(n) || n < 0 || (int && !Number.isInteger(n))) fail(`${label} must be a whole number of 0 or more`);
+  if (!Number.isFinite(n) || n < 0 || (int && !Number.isInteger(n))) fail(`${label} must be ${int ? 'a whole number' : 'a number'} of 0 or more`);
   return n;
 }
 
@@ -303,6 +310,16 @@ export function tierNames(id) {
 }
 
 export function applyOp(s, o) {
+  if (o.op === 'addRedemption') return addRedemption(s, o);
+  if (o.op === 'removeRedemption') {
+    const i = (s.redemptions || []).findIndex((x) => x.id === o.id);
+    if (i < 0) fail('that redemption is not in the list any more');
+    const [x] = s.redemptions.splice(i, 1);
+    const r = s.programs[x.program];
+    if (x.deducted?.balance && r && r.balance != null) r.balance += x.deducted.balance;
+    if (x.deducted?.revpoints && s.revpoints) s.revpoints.balance += x.deducted.revpoints;
+    return null;
+  }
   if (o.op === 'setRevpoints') {
     const balance = num(o.balance, 'RevPoints');
     if (balance == null) { s.revpoints = null; return null; }
@@ -361,6 +378,8 @@ export function applyOp(s, o) {
 }
 
 export function describeOp(o) {
+  if (o.op === 'addRedemption') return `Redemption: ${Number(o.points || 0).toLocaleString('en-GB')} ${PROGRAMS[o.program]?.name || o.program}${Number(o.revpoints) ? ` + ${Number(o.revpoints).toLocaleString('en-GB')} RevPoints` : ''}${o.route ? `, ${o.route}` : ''}`;
+  if (o.op === 'removeRedemption') return 'Remove a redemption';
   if (o.op === 'setRevpoints') return o.balance == null || o.balance === '' ? 'Clear RevPoints' : `RevPoints: ${Number(o.balance).toLocaleString('en-GB')}`;
   if (o.op === 'setLocation') return o.iata ? `Location: ${o.label || o.iata} (${o.iata})` : 'Clear location';
   const p = PROGRAMS[o.program];
@@ -375,6 +394,97 @@ export function describeOp(o) {
   if (set.batches) bits.push('expiry batches');
   return `Update ${name}${bits.length ? `: ${bits.join(', ')}` : ''}`;
 }
+
+// ---------- redemptions ----------
+
+// What each programme's points are valued in: pence per Avios, US cents per mile, MYR sen per point.
+export const CURRENCY_MINOR = { GBP: 'p', USD: '¢', MYR: 'sen', EUR: 'c', HKD: 'HK¢', SGD: 'S¢', AUD: 'A¢' };
+export const VALUE_CURRENCY = { bac: 'GBP', qrpc: 'GBP', aerclub: 'GBP', finnair: 'GBP', iberia: 'GBP', mileageplus: 'USD', atmos: 'USD', enrich: 'MYR', cathay: 'USD', eurobonus: 'EUR' };
+export const valueCurrency = (id) => VALUE_CURRENCY[id] || 'USD';
+export const minorUnit = (cur) => CURRENCY_MINOR[cur] || `${cur} cents`;
+
+// Exchange factor from one currency to another with a rates table like travel-data/fx.json
+// ({ base: 'USD', rates: { GBP: 0.78, ... } }). null if either is missing.
+export function fxFactor(fx, from, to) {
+  if (from === to) return 1;
+  const r = fx && fx.rates;
+  if (!r || !r[from] || !r[to]) return null;
+  return r[to] / r[from];
+}
+
+function addRedemption(s, o) {
+  if (!PROGRAMS[o.program]) fail(`unknown program "${o.program}"`);
+  if (!o.id) fail('redemption needs an id');
+  if ((s.redemptions || []).some((x) => x.id === o.id)) return null; // replayed
+  const points = num(o.points, 'points used') ?? 0;
+  const revpoints = num(o.revpoints, 'RevPoints used') ?? 0;
+  if (!points && !revpoints) fail('enter the points used');
+  if (revpoints && !REVPOINTS_TARGETS.includes(o.program)) fail(`RevPoints can't go to ${PROGRAMS[o.program].name}`);
+  const price = num(o.price, 'cash price', { int: false });
+  if (price == null) fail('enter what the ticket would have cost in cash');
+  const surcharge = num(o.surcharge, 'taxes and surcharges', { int: false }) ?? 0;
+  const currency = String(o.currency || valueCurrency(o.program)).toUpperCase();
+  if (!/^[A-Z]{3}$/.test(currency)) fail('currency must be a 3-letter code like GBP');
+  const fx = currency === valueCurrency(o.program) ? 1 : Number(o.fx);
+  if (!(fx > 0)) fail(`need an exchange rate from ${currency} to ${valueCurrency(o.program)}`);
+  const date = o.date || o.at || today();
+  if (!validDate(date) || !date) fail('date must look like 2026-12-17');
+  const x = { id: String(o.id), date, program: o.program, points, price, surcharge, currency };
+  if (revpoints) { x.revpoints = revpoints; x.revRate = s.revpoints?.rate || 1; }
+  if (fx !== 1) x.fx = fx;
+  for (const k of ['route', 'cabin', 'note']) if (o[k]) x[k] = String(o[k]).trim();
+  if (o.deduct) {
+    const d = {};
+    const r = s.programs[o.program];
+    if (r && r.balance != null && points) {
+      d.balance = Math.min(points, r.balance);
+      r.balance -= d.balance;
+      r.balanceAsOf = date > (r.balanceAsOf || '') ? date : r.balanceAsOf;
+      r.history = (r.history || []).filter((h) => h.date !== r.balanceAsOf);
+      r.history.push({ date: r.balanceAsOf, balance: r.balance });
+      r.history.sort((a, b) => a.date.localeCompare(b.date));
+      // Batched programmes spend the oldest points first.
+      let left = d.balance;
+      for (const b of r.batches || []) { const take = Math.min(left, b.points); b.points -= take; left -= take; }
+      if (r.batches) r.batches = r.batches.filter((b) => b.points > 0);
+    }
+    if (r && PROGRAMS[o.program].expiry.kind === 'inactivity' && date > (r.lastActivity || '')) r.lastActivity = date;
+    if (revpoints && s.revpoints) { d.revpoints = Math.min(revpoints, s.revpoints.balance); s.revpoints.balance -= d.revpoints; }
+    if (d.balance || d.revpoints) x.deducted = d;
+  }
+  (s.redemptions = s.redemptions || []).push(x);
+  s.redemptions.sort((a, b) => b.date.localeCompare(a.date) || a.id.localeCompare(b.id));
+  return x;
+}
+
+// Value of one redemption: cash saved (price minus taxes/surcharges paid) per point, in the minor
+// unit of the programme's value currency (e.g. 1.4 = 1.4p per Avios). RevPoints count as the Avios
+// they converted to.
+export function redemptionValue(x) {
+  const cur = valueCurrency(x.program);
+  const pts = x.points + Math.round((x.revpoints || 0) * (x.revRate || 1));
+  const saved = (x.price - x.surcharge) * (x.fx || 1);
+  return { currency: cur, unit: minorUnit(cur), points: pts, saved, perPoint: pts ? (saved * 100) / pts : 0 };
+}
+
+// Average value per point for each programme, plus all Avios together (weighted by points used).
+export function valueStats(s) {
+  const groups = {};
+  const add = (key, label, x, v) => {
+    const g = groups[key] || (groups[key] = { key, label, currency: v.currency, unit: v.unit, count: 0, points: 0, saved: 0, surcharge: 0 });
+    g.count++; g.points += v.points; g.saved += v.saved; g.surcharge += x.surcharge * (x.fx || 1);
+  };
+  for (const x of s.redemptions || []) {
+    const v = redemptionValue(x);
+    add(x.program, PROGRAMS[x.program]?.name || x.program, x, v);
+    if (AVIOS.includes(x.program)) add('avios', 'All Avios', x, v);
+  }
+  const out = Object.values(groups).map((g) => ({ ...g, perPoint: g.points ? (g.saved * 100) / g.points : 0 }));
+  const order = [...PROGRAM_IDS, 'avios'];
+  return out.sort((a, b) => order.indexOf(a.key) - order.indexOf(b.key));
+}
+
+export const fmtValue = (v, unit) => `${(Math.round(v * 100) / 100).toLocaleString('en-GB', { maximumFractionDigits: 2 })}${unit === 'p' || unit === '¢' || unit === 'c' ? '' : ' '}${unit}`;
 
 // ---------- calculations ----------
 

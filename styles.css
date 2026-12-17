@@ -246,3 +246,15 @@ ul.opts li:last-child { border-bottom: 0; }
 ul.opts li.short { color: var(--text-secondary); }
 .redeem.dim { opacity: .75; }
 .redeem details summary { cursor: pointer; color: var(--accent); }
+
+/* progress split: own points, then RevPoints */
+.progress.split { display: flex; }
+.progress.split > div.rev { background: var(--accent); opacity: .45; }
+.card.scroll { overflow-x: auto; }
+table.redemptions td, table.redemptions th { padding: 4px 6px; vertical-align: top; }
+label.check { flex-direction: row; align-items: center; gap: 8px; display: flex; }
+[hidden] { display: none !important; }
+label.check input { width: auto; min-height: 0; }
+#red-form .two { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+#red-form input, #red-form select { min-width: 0; width: 100%; box-sizing: border-box; }
+#red-form input[type=checkbox] { width: auto; }

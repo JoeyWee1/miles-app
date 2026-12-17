@@ -25,6 +25,12 @@ and **Cathay** (Asia Miles).
   and shown as "+ N RevPoints converted" on the programs they can move to. Miles that expire soon are suggested first. Check any other destination too. Ideas are ranked
   by how easily your balances cover them (or toggle to most saved places first). Award tables live
   in miles-data/awards.json and refresh automatically each month.
+  Each card has a progress bar toward its closest option: your own points, then RevPoints in a
+  lighter shade.
+- **Redemptions**: log each award you book (points and RevPoints used, the cash price of the same
+  ticket, and taxes and fuel surcharges paid). It shows the value you got per point and your
+  average per programme: Avios in pence, United and Alaska in US cents, Enrich in MYR sen. Other
+  currencies are converted with travel-data/fx.json. Logging takes the points off your balances.
 - **Rules**: every threshold and expiry rule with its source link and the date it was checked.
 
 See [SETUP.md](SETUP.md) for the steps to turn it on.
