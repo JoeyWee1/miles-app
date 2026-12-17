@@ -245,6 +245,7 @@ function programCard(id, on) {
       ${st.keep && tier !== p.baseTier && !st.keep.met ? bar(st.keep, `Keep ${tier}`) : ''}
       ${st.next ? bar(st.next, st.next.tier) : ''}
       ${keepLine}${nextLine}
+      ${matchBlock(id)}
     </div>
     ${r.note ? `<p class="small muted">${esc(r.note)}</p>` : ''}
     ${p.card ? cardToggle(id, r) : ''}
@@ -253,6 +254,15 @@ function programCard(id, on) {
       <button class="primary" data-action="edit" data-id="${id}">Update</button>
     </div>
   </article>`;
+}
+
+// Status match bar: Scandic Friends points still needed for the level that gives the next EuroBonus tier.
+function matchBlock(id) {
+  const m = core.matchProgress(state, id);
+  if (!m) return '';
+  const name = core.PROGRAMS[m.to].name;
+  if (m.done) return `<p class="small lv-ok">Matches ${esc(name)} ${esc(m.tier)}, the highest this match gives.</p>`;
+  return `${bar(m, `${name} ${m.tier} by status match`)}<p class="small">${m.met ? `${esc(m.level)} reached: link your accounts to get ${esc(name)} ${esc(m.tier)}.` : `${fmt(m.left)} more ${esc(core.PROGRAMS[id].unit)} for ${esc(m.level)}, which matches to ${esc(name)} ${esc(m.tier)}.`}</p>`;
 }
 
 // Total that can be spent on this programme's awards: its balance, plus the rest of the Avios pool,

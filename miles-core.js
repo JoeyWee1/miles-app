@@ -177,6 +177,8 @@ export const PROGRAMS = {
       { from: '2025-01-01', tiers: [{ name: 'Good Friend', points: 5000 }, { name: 'Close Friend', points: 10000 }, { name: 'Dear Friend', points: 25000 }, { name: 'Loyal Friend', points: 100000 }, { name: 'True Friend', points: 250000 }, { name: 'Best Friend', points: 400000 }] },
     ],
     // 2 Scandic Friends points = 1 EuroBonus point (and back), free, in minutes, once the accounts are linked.
+    // Linked accounts match status: these Scandic levels give these EuroBonus tiers.
+    match: { to: 'eurobonus', tiers: { 'Dear Friend': 'Silver', 'Loyal Friend': 'Gold', 'True Friend': 'Diamond', 'Best Friend': 'Diamond' }, source: 'https://www.sasgroup.net/newsroom/press-releases/2025/sas-and-scandic-introduce-tier-matching-and-point-transfers/' },
     transfers: [{ to: 'eurobonus', rate: 0.5, note: '2 Scandic points = 1 EuroBonus point, free, in minutes (accounts linked). Moved points expire within 12 months.', source: 'https://www.scandichotels.com/en/scandic-friends/partners/sas-eurobonus' }],
     checked: '2026-12-17', source: 'https://magnify.club/guides/scandic-friends-guide/',
   },
@@ -186,6 +188,23 @@ export const PROGRAMS = {
 export const TRANSFERS_IN = {};
 for (const [id, p] of Object.entries(PROGRAMS)) for (const t of p.transfers || []) (TRANSFERS_IN[t.to] ||= []).push({ from: id, ...t });
 // How many target points the balances of other programmes convert into.
+// Status match (Scandic Friends level -> EuroBonus tier): the next tier above the one you hold in the
+// other programme, and how far this year's points are from the level that matches to it.
+export function matchProgress(s, id, on = today()) {
+  const p = PROGRAMS[id], m = p.match;
+  const r = s.programs[id];
+  if (!m || !r) return null;
+  const target = PROGRAMS[m.to];
+  const order = [target.baseTier, ...tierNames(m.to).filter((t) => t !== target.baseTier)];
+  const have = Math.max(order.indexOf(s.programs[m.to]?.tier || target.baseTier), order.indexOf(m.tiers[r.tier] || target.baseTier));
+  const tiers = tiersFor(id, r, on);
+  const levels = tiers.filter((t) => m.tiers[t.name] && order.indexOf(m.tiers[t.name]) > have);
+  if (!levels.length) return { done: true, tier: order[have], to: m.to };
+  const lvl = levels[0];
+  const P = r.points || 0;
+  return { to: m.to, tier: m.tiers[lvl.name], level: lvl.name, target: lvl.points, points: P, left: Math.max(0, lvl.points - P), pct: Math.min(1, P / lvl.points), met: P >= lvl.points };
+}
+
 export function convertible(s, to) {
   return (TRANSFERS_IN[to] || []).map((t) => ({ from: t.from, rate: t.rate, points: Math.floor((s.programs[t.from]?.balance || 0) * t.rate) })).filter((x) => x.points > 0);
 }
