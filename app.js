@@ -185,7 +185,8 @@ function render() {
 
 function renderOverview(main) {
   const on = core.today();
-  const tracked = core.PROGRAM_IDS.filter((id) => state.programs[id]);
+  // Most points first (user's request); ties keep the usual order.
+  const tracked = core.PROGRAM_IDS.filter((id) => state.programs[id]).sort((a, b) => (state.programs[b].balance || 0) - (state.programs[a].balance || 0));
   const untracked = core.PROGRAM_IDS.filter((id) => !state.programs[id]);
   const al = core.alerts(state, on);
   const t = core.totals(state);
