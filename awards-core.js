@@ -683,7 +683,9 @@ export function clusters(items, ap, { exclude = null, maxKm = 300 } = {}) {
 // expiring: { program: daysUntilMilesExpire } puts programs whose miles expire within 6 months first.
 // sort: 'closest' (default) ranks places by how close a balance is to covering the cheapest option
 //   (share of the balance it needs: under 1 = affordable now; smaller = more comfortably),
-//   'places' ranks by how many saved places are around that airport.
+//   'places' ranks by how many saved places are around that airport,
+//   'todo' ranks by how many are still to do there: not seen yet, or marked "need to return"
+//   in the travel app (places marked done don't count).
 // trip: 'oneway' or 'return' (prices doubled for the ranking).
 export function recommend({ awards, milesState, ap, items, trips = [], origin, limit = 12, cabins = CABINS, expiring = {}, sort = 'closest', trip = 'oneway', net = null }) {
   if (!origin) return [];
@@ -709,14 +711,21 @@ export function recommend({ awards, milesState, ap, items, trips = [], origin, l
     const tripNames = trips.filter((t) => (t.items || []).some((x) => ids.has(x.id || x))).map((t) => t.name);
     const types = {};
     for (const i of c.items) types[i.type] = (types[i.type] || 0) + 1;
+    const done = c.items.filter((i) => i.status === 'done').length;
+    const returning = c.items.filter((i) => i.status === 'return').length;
+    const todo = c.items.length - done;
+    // Name places still to do first (need to return, then not seen yet), done ones last.
+    const order = { return: 0, '': 1, undefined: 1, done: 2 };
+    const sample = c.items.slice().sort((a, b) => order[a.status || ''] - order[b.status || '']).slice(0, 6).map((i) => i.name);
     const mult = trip === 'return' ? 2 : 1;
     // Closest option: the smallest cost as a share of its balance (own points + RevPoints it can use).
     let closest = null, closeness = Infinity;
     for (const q of quotes) { const r = ratioOf(q) * mult; if (r < closeness) { closeness = r; closest = q; } }
     const progress = closest ? progressOf(closest, mult) : null;
-    out.push({ airport: c.airport, distance: miles(origin, c.airport), count: c.items.length, closeness, closest, progress, sample: c.items.slice(0, 6).map((i) => i.name), types, trips: tripNames, best, picks, affordable, nearest, quotes });
+    out.push({ airport: c.airport, distance: miles(origin, c.airport), count: c.items.length, todo, done, returning, closeness, closest, progress, sample, types, trips: tripNames, best, picks, affordable, nearest, quotes });
   }
-  if (sort === 'places') out.sort((a, b) => b.count - a.count || a.closeness - b.closeness);
+  if (sort === 'todo') out.sort((a, b) => b.todo - a.todo || b.returning - a.returning || a.closeness - b.closeness);
+  else if (sort === 'places') out.sort((a, b) => b.count - a.count || a.closeness - b.closeness);
   else out.sort((a, b) => a.closeness - b.closeness || b.count - a.count);
   return out.slice(0, limit);
 }
